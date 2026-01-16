@@ -1,0 +1,156 @@
+import { useState, useEffect } from 'react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { Users, Clock, Shield, UserX, AlertTriangle } from 'lucide-react';
+
+const API_Base = "http://localhost:8000";
+
+const StatCard = ({ title, value, subtitle, icon, color }) => (
+    <div className={`p-6 rounded-xl border ${color} bg-gray-900/50 backdrop-blur relative overflow-hidden`}>
+        <div className="flex justify-between items-start z-10 relative">
+            <div>
+                <p className="text-gray-400 text-sm font-medium mb-1">{title}</p>
+                <h3 className="text-3xl font-bold text-white mb-1">{value}</h3>
+                <p className="text-xs text-gray-500">{subtitle}</p>
+            </div>
+            <div className="p-3 bg-gray-800/50 rounded-xl">
+                {icon}
+            </div>
+        </div>
+    </div>
+);
+
+const Dashboard = () => {
+    const [stats, setStats] = useState(null);
+    const [alerts, setAlerts] = useState([]);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        const fetchData = async () => {
+            try {
+                const statsRes = await fetch(`${API_Base}/stats`);
+                const alertsRes = await fetch(`${API_Base}/alerts`);
+
+                if (statsRes.ok) setStats(await statsRes.json());
+                if (alertsRes.ok) setAlerts(await alertsRes.json());
+                setLoading(false);
+            } catch (e) {
+                console.error("Failed to fetch dashboard data", e);
+            }
+        };
+
+        const interval = setInterval(fetchData, 2000); // 2s polling
+        fetchData();
+        return () => clearInterval(interval);
+    }, []);
+
+    if (loading) return <div className="text-gray-500">Loading Dashboard...</div>;
+
+    // Safety checks for undefined stats
+    const traffic = stats?.traffic || { in: 0, out: 0 };
+    const sales = stats?.sales || { queue_length: 0, avg_wait_sec: 0 };
+    const security = stats?.security || { alerts: [] };
+    const employee = stats?.employee || { alerts: [] };
+    const inventory = stats?.inventory || {};
+
+    const chartData = Object.entries(inventory).map(([k, v]) => ({
+        name: k,
+        engagement: v.engagement_score
+    }));
+
+    return (
+        <div className="space-y-6">
+            <header className="mb-8 flex justify-between items-end">
+                <div>
+                    <h2 className="text-3xl font-bold">Dashboard Overview</h2>
+                    <p className="text-gray-400">Real-time store analytics and alerts.</p>
+                </div>
+                <button
+                    onClick={() => window.location.href = `${API_Base}/report/csv`}
+                    className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 rounded-lg font-bold transition"
+                >
+                    Download CSV Report
+                </button>
+            </header>
+
+            {/* Stats Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <StatCard
+                    title="Total Visitors"
+                    value={traffic.in}
+                    subtitle={`Active in Store: ${Math.max(0, traffic.in - traffic.out)}`}
+                    icon={<Users className="text-blue-400" />}
+                    color="border-blue-500/20"
+                />
+                <StatCard
+                    title="Queue Length"
+                    value={sales.queue_length}
+                    subtitle={`Avg Wait: ${sales.avg_wait_sec}s`}
+                    icon={<Clock className="text-yellow-400" />}
+                    color="border-yellow-500/20"
+                />
+                <StatCard
+                    title="Security Status"
+                    value={security.alerts.length > 0 ? "Alert" : "Safe"}
+                    subtitle="Monitoring active zones"
+                    icon={<Shield className={security.alerts.length > 0 ? "text-red-500" : "text-emerald-400"} />}
+                    color={security.alerts.length > 0 ? "border-red-500/20" : "border-emerald-500/20"}
+                />
+                <StatCard
+                    title="Staff Issues"
+                    value={employee.alerts.length}
+                    subtitle="Active violations"
+                    icon={<UserX className={employee.alerts.length > 0 ? "text-orange-400" : "text-purple-400"} />}
+                    color={employee.alerts.length > 0 ? "border-orange-500/20" : "border-purple-500/20"}
+                />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Engagement Chart */}
+                <div className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl p-6">
+                    <h3 className="font-semibold mb-6">Product Engagement Heatmap</h3>
+                    <div className="h-64">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={chartData}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                                <XAxis dataKey="name" stroke="#9CA3AF" />
+                                <YAxis stroke="#9CA3AF" />
+                                <Tooltip
+                                    contentStyle={{ backgroundColor: '#111827', borderColor: '#374151' }}
+                                    itemStyle={{ color: '#E5E7EB' }}
+                                />
+                                <Bar dataKey="engagement" fill="#6366F1" radius={[4, 4, 0, 0]} />
+                            </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
+
+                {/* Alerts Feed */}
+                <div className="bg-gray-900 border border-gray-800 rounded-xl p-6 flex flex-col h-[400px]">
+                    <h3 className="font-semibold mb-4 flex items-center gap-2">
+                        <AlertTriangle size={18} className="text-orange-500" />
+                        Recent Alerts
+                    </h3>
+                    <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+                        {alerts.length === 0 ? (
+                            <p className="text-gray-500 text-center py-8 text-sm">No recent alerts</p>
+                        ) : (
+                            alerts.map((alert, idx) => (
+                                <div key={idx} className="p-3 bg-gray-800/50 rounded-lg border border-gray-700/50">
+                                    <div className="flex justify-between items-start mb-1">
+                                        <span className="text-xs font-mono text-gray-500">{alert.time}</span>
+                                        <span className="text-xs bg-gray-700 px-1.5 py-0.5 rounded text-gray-300">
+                                            {alert.cam_name || "Cam"}
+                                        </span>
+                                    </div>
+                                    <p className="text-sm text-gray-300">{alert.msg}</p>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+export default Dashboard;

@@ -1,0 +1,6 @@
+opencv-python
+ultralytics
+supervision
+tabulate
+mediapipe==0.10.9
+protobuf

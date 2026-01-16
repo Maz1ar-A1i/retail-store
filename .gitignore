@@ -1,0 +1,30 @@
+venv/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+.env
+.venv
+env.bak
+venv.bak
+# Database
+*.db
+*.sqlite3
+# Logs
+logs/
+*.log
+# IDE
+.vscode/
+.idea/
+# OS
+.DS_Store
+Thumbs.db
+# Build
+dist/
+build/
+coverage/
+# Gemini
+.gemini/
