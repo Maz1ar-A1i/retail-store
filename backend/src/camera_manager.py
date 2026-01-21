@@ -4,6 +4,7 @@ import time
 from src.utils import supervision_stub as sv
 from src.database import DatabaseManager
 from src import config
+from src.video_stream import WebcamVideoStream
 
 try:
     from ultralytics import YOLO
@@ -21,15 +22,16 @@ class CameraSetup:
     """
     Manages a single camera feed and its analytics modules.
     """
-    def __init__(self, cam_id, name, source, model, features="", zones=[]):
+    def __init__(self, cam_id, name, source, model, features="", zones=[], store_id=None):
         self.cam_id = cam_id
         self.name = name
-        self.source = int(source) if source.isdigit() else source
+        self.source = source # kept as string/int from DB
         self.model = model
         self.features = features.split(',') if features else []
         self.zones = zones # List of dicts {name, type, points}
+        self.store_id = store_id
         
-        self.cap = None
+        self.stream = None # The WebcamVideoStream instance
         self.frame = None
         self.is_running = False
         self.stats = {}
@@ -48,33 +50,29 @@ class CameraSetup:
     def start(self):
         if self.is_running: return
         self.is_running = True
+        
+        # Start the video stream thread
+        self.stream = WebcamVideoStream(self.source).start()
+        
+        # Start the analytics processing thread
         self.thread = threading.Thread(target=self.process_loop, daemon=True)
         self.thread.start()
         print(f"[CameraManager] Started Camera {self.cam_id}: {self.name} with features {self.features}")
 
     def stop(self):
         self.is_running = False
-        if self.cap:
-             self.cap.release()
+        if self.stream:
+             self.stream.stop()
         print(f"[CameraManager] Stopped Camera {self.cam_id}: {self.name}")
 
     def process_loop(self):
-        self.cap = cv2.VideoCapture(self.source)
-        if isinstance(self.source, int):
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
-            
         while self.is_running:
-            if not self.cap.isOpened():
-                self.cap.open(self.source)
-                time.sleep(1)
-                continue
+            if self.stream.stopped:
+                break
 
-            ret, frame = self.cap.read()
-            if not ret:
-                print(f"[Camera {self.cam_id}] Failed read. Retrying...")
-                time.sleep(1)
-                self.cap.open(self.source)
+            grabbed, frame = self.stream.read()
+            if not grabbed or frame is None:
+                time.sleep(0.01)
                 continue
 
             # --- Analytics Pipeline ---
@@ -122,7 +120,6 @@ class CameraSetup:
 
             if 'employee' in self.features:
                 emp_stats = self.module_employee.update(frame, detections, phone_detections)
-                # Employee module annotate if available
             
             # 4. Update State
             with self.lock:
@@ -140,8 +137,10 @@ class CameraSetup:
                 for a in new_alerts:
                     self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
                 self.alerts = self.alerts[:20]
-
-        self.cap.release()
+            
+            # Limit FPS of analytics to avoid burning CPU
+            # processing usually takes time, but if fast, sleep a bit
+            # time.sleep(0.01)
 
 class CameraManager:
     def __init__(self):
@@ -170,8 +169,8 @@ class CameraManager:
             if cam_data['is_active']:
                 self.start_camera(cam_id)
 
-    def add_camera(self, name, source, type="rtsp", features=""):
-        new_id = self.db.add_camera(name, source, type, features)
+    def add_camera(self, name, source, type="rtsp", features="", store_id=None):
+        new_id = self.db.add_camera(name, source, type, features, store_id)
         # Auto-start so user can configure zones immediately
         self.start_camera(new_id)
         return new_id
@@ -196,7 +195,8 @@ class CameraManager:
             source=cam_data['source'], 
             model=self.model, 
             features=cam_data.get('features', ''),
-            zones=zones
+            zones=zones,
+            store_id=cam_data.get('store_id')
         )
         self.cameras[cam_id] = setup
         setup.start()
@@ -210,9 +210,9 @@ class CameraManager:
         self.stop_camera(cam_id)
         self.db.delete_camera(cam_id)
 
-    def get_all_stats(self):
+    def get_all_stats(self, store_id=None):
         """
-        Aggregates stats from all cameras.
+        Aggregates stats from all cameras, optionally filtered by store_id.
         """
         agg_stats = {
             "traffic": {"in": 0, "out": 0},
@@ -226,6 +226,10 @@ class CameraManager:
         queue_count_sum = 0
         
         for cam in self.cameras.values():
+            # Filter by store_id if provided
+            if store_id is not None and cam.store_id != store_id:
+                continue
+
             with cam.lock:
                 s = cam.stats
                 if not s: continue
@@ -243,23 +247,18 @@ class CameraManager:
                     total_wait += sales.get("avg_wait_sec", 0) * q_len
                     queue_count_sum += q_len
                 
-                # Inventory (Merge keys?)
-                # Simplified: Just overwriting or appending if keys distinct. 
-                # Ideally we aggregate by product name.
+                # Inventory
                 inv = s.get("inventory", {})
                 for k, v in inv.items():
-                    # Assuming v is dict {current, engagement}
                     if k not in agg_stats["inventory"]:
                         agg_stats["inventory"][k] = {"current": 0, "engagement_score": 0}
                     agg_stats["inventory"][k]["current"] += v.get("current", 0)
                     agg_stats["inventory"][k]["engagement_score"] += v.get("engagement_score", 0)
                 
                 # Alerts
-                agg_stats["security"]["alerts"].extend(cam.alerts) # Use local history or just current?
-                # Actually cam.alerts is history. Let's just grab sec specific if needed.
-                # For simplified global alerts, use cam.alerts directly.
+                agg_stats["security"]["alerts"].extend(cam.alerts)
                 
-                # Employee (Merge states)
+                # Employee
                 emp = s.get("employee", {})
                 agg_stats["employee"]["states"].update(emp.get("states", {}))
                 agg_stats["employee"]["alerts"].extend(emp.get("alerts", []))
@@ -270,19 +269,19 @@ class CameraManager:
 
         return agg_stats
 
-    def get_latest_alerts(self):
+    def get_latest_alerts(self, store_id=None):
         all_alerts = []
         for cam in self.cameras.values():
+            # Filter by store_id
+            if store_id is not None and cam.store_id != store_id:
+                continue
+                
             with cam.lock:
-                # Add cam name to alert?
                 for a in cam.alerts:
-                     # a is {msg, time, cam_id}
                      a_copy = a.copy()
                      a_copy['cam_name'] = cam.name
                      all_alerts.append(a_copy)
         
-        # Sort by latest? Time is string HH:MM:SS, might be tricky if day changes. 
-        # Assuming simple sort for now.
         all_alerts.sort(key=lambda x: x['time'], reverse=True)
         return all_alerts[:20]
 

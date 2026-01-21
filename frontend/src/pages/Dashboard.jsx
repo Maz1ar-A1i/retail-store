@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Users, Clock, Shield, UserX, AlertTriangle } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const API_Base = "http://localhost:8000";
 
@@ -23,12 +24,15 @@ const Dashboard = () => {
     const [stats, setStats] = useState(null);
     const [alerts, setAlerts] = useState([]);
     const [loading, setLoading] = useState(true);
+    const { token } = useAuth();
 
     useEffect(() => {
         const fetchData = async () => {
+            if (!token) return;
             try {
-                const statsRes = await fetch(`${API_Base}/stats`);
-                const alertsRes = await fetch(`${API_Base}/alerts`);
+                const headers = { Authorization: `Bearer ${token}` };
+                const statsRes = await fetch(`${API_Base}/stats`, { headers });
+                const alertsRes = await fetch(`${API_Base}/alerts`, { headers });
 
                 if (statsRes.ok) setStats(await statsRes.json());
                 if (alertsRes.ok) setAlerts(await alertsRes.json());
@@ -41,7 +45,7 @@ const Dashboard = () => {
         const interval = setInterval(fetchData, 2000); // 2s polling
         fetchData();
         return () => clearInterval(interval);
-    }, []);
+    }, [token]);
 
     if (loading) return <div className="text-gray-500">Loading Dashboard...</div>;
 
@@ -57,6 +61,26 @@ const Dashboard = () => {
         engagement: v.engagement_score
     }));
 
+    const handleDownloadReport = async () => {
+        try {
+            const res = await fetch(`${API_Base}/report/csv`, {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (res.ok) {
+                const blob = await res.blob();
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `detcount_report_${new Date().toISOString()}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }
+        } catch (e) {
+            console.error("Download failed", e);
+        }
+    };
+
     return (
         <div className="space-y-6">
             <header className="mb-8 flex justify-between items-end">
@@ -65,7 +89,7 @@ const Dashboard = () => {
                     <p className="text-gray-400">Real-time store analytics and alerts.</p>
                 </div>
                 <button
-                    onClick={() => window.location.href = `${API_Base}/report/csv`}
+                    onClick={handleDownloadReport}
                     className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 rounded-lg font-bold transition"
                 >
                     Download CSV Report

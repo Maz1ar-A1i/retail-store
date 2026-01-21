@@ -9,6 +9,11 @@ FRAME_HEIGHT = 720
 MODEL_PATH = "yolov8n.pt" 
 CONFIDENCE_THRESHOLD = 0.3
 
+# Auth
+SECRET_KEY = "your_super_secret_key_change_this_in_production"
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 300
+
 # --- 1. Total Store Visitors (Footfall) ---
 # Line Start and End (x, y)
 FOOTFALL_LINE = ((100, 600), (1100, 600)) 

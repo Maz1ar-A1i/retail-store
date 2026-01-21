@@ -1,0 +1,67 @@
+from threading import Thread, Lock
+import cv2
+import time
+
+class WebcamVideoStream:
+    """Threaded webcam/RTSP video stream."""
+
+    def __init__(self, src=0):
+        url = src
+        # Auto-append transport tcp for rtsp if not present (simpler reliability)
+        if isinstance(src, str) and src.lower().startswith("rtsp://") and ("rtsp_transport=" not in src):
+            # Check if query params exist
+            sep = "&" if "?" in src else "?"
+            url = src + sep + "rtsp_transport=tcp"
+
+        self.src = src
+        self.stream_url = int(src) if isinstance(src, str) and src.isdigit() else url
+        
+        self.stream = cv2.VideoCapture(self.stream_url, cv2.CAP_FFMPEG)
+        (self.grabbed, self.frame) = self.stream.read()
+        
+        self.stopped = False
+        self.lock = Lock()
+
+    def start(self):
+        # Start the thread to read frames from the video stream
+        t = Thread(target=self.update, daemon=True)
+        t.start()
+        return self
+
+    def update(self):
+        while not self.stopped:
+            grabbed, frame = self.stream.read()
+            
+            with self.lock:
+                self.grabbed = grabbed
+                if grabbed and frame is not None:
+                    # Optional: Resize here if needed, or keep raw
+                    # self.frame = cv2.resize(frame, (1080, 720))
+                    self.frame = frame
+                else:
+                    # Simple retry logic
+                    if not self.stopped:
+                        self.reconnect()
+    
+    def reconnect(self):
+        # Attempt to limit reconnection spam
+        time.sleep(1) 
+        try:
+            self.stream.release()
+            self.stream = cv2.VideoCapture(self.stream_url, cv2.CAP_FFMPEG)
+        except Exception as e:
+            print(f"[WebcamVideoStream] Reconnect failed: {e}")
+
+    def read(self):
+        # Return the most recently read frame
+        with self.lock:
+            # Return tuple (grabbed, frame) to match cv2 pattern or just frame?
+            # User snippet returned just frame copy or None.
+            if self.grabbed and self.frame is not None:
+                return True, self.frame.copy()
+            else:
+                return False, None
+
+    def stop(self):
+        self.stopped = True
+        self.stream.release()

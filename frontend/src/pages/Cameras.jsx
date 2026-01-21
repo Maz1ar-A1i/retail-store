@@ -1,17 +1,22 @@
 import { useState, useEffect } from 'react';
 import { Plus, Trash2, Video, VideoOff, RefreshCw, Maximize2, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const API_Base = "http://localhost:8000";
 
 const LiveStatsPanel = ({ camId, features }) => {
     const [stats, setStats] = useState(null);
     const [loading, setLoading] = useState(true);
+    const { token } = useAuth();
 
     useEffect(() => {
         let isMounted = true;
         const fetchStats = async () => {
+            if (!token) return;
             try {
-                const res = await fetch(`${API_Base}/cameras/${camId}/stats`);
+                const res = await fetch(`${API_Base}/cameras/${camId}/stats`, {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
                 if (res.ok) {
                     const data = await res.json();
                     if (isMounted) setStats(data);
@@ -24,7 +29,7 @@ const LiveStatsPanel = ({ camId, features }) => {
         const interval = setInterval(fetchStats, 1000); // 1s polling
         fetchStats();
         return () => { isMounted = false; clearInterval(interval); };
-    }, [camId]);
+    }, [camId, token]);
 
     if (loading || !stats) return <div className="text-gray-500 text-sm animate-pulse">Loading Live Data...</div>;
 
@@ -78,17 +83,20 @@ const LiveStatsPanel = ({ camId, features }) => {
 const Cameras = () => {
     const [cameras, setCameras] = useState([]);
     const [expandedCam, setExpandedCam] = useState(null);
-    const [showAddModal, setShowAddModal] = useState(false);
     const [loading, setLoading] = useState(true);
+    const { token } = useAuth();
 
     useEffect(() => {
         fetchCameras();
-    }, []);
+    }, [token]);
 
     const fetchCameras = async () => {
+        if (!token) return;
         setLoading(true);
         try {
-            const res = await fetch(`${API_Base}/cameras`);
+            const res = await fetch(`${API_Base}/cameras`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
             if (res.ok) {
                 const data = await res.json();
                 setCameras(data);
@@ -103,7 +111,10 @@ const Cameras = () => {
     const toggleCamera = async (cam) => {
         try {
             const endpoint = cam.is_active ? 'stop' : 'start';
-            const res = await fetch(`${API_Base}/cameras/${cam.id}/${endpoint}`, { method: 'POST' });
+            const res = await fetch(`${API_Base}/cameras/${cam.id}/${endpoint}`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}` }
+            });
             if (res.ok) {
                 fetchCameras();
             }
@@ -117,7 +128,6 @@ const Cameras = () => {
                     <h2 className="text-3xl font-bold">Live Monitoring</h2>
                     <p className="text-gray-400">View live feeds and real-time analytics.</p>
                 </div>
-                {/* Add Removed - moved to Config */}
             </header>
 
             {loading ? (
@@ -146,7 +156,7 @@ const Cameras = () => {
                                     {/* Large Video Feed */}
                                     <div className="flex-1 bg-black relative flex items-center justify-center">
                                         <img
-                                            src={`${API_Base}/video_feed?id=${expandedCam.id}&t=${Date.now()}`}
+                                            src={`${API_Base}/video_feed?id=${expandedCam.id}&t=${Date.now()}&token=${token}`}
                                             alt={expandedCam.name}
                                             className="w-full h-full object-contain"
                                         />
@@ -201,7 +211,7 @@ const Cameras = () => {
                                     <div className="aspect-video bg-black relative flex items-center justify-center cursor-pointer" onClick={() => setExpandedCam(cam)}>
                                         {cam.is_active ? (
                                             <img
-                                                src={`${API_Base}/video_feed?id=${cam.id}&t=${Date.now()}`} // Anti-cache
+                                                src={`${API_Base}/video_feed?id=${cam.id}&t=${Date.now()}&token=${token}`} // Anti-cache & Auth
                                                 alt={cam.name}
                                                 className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition"
                                                 onError={(e) => {

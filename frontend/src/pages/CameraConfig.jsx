@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Save, Plus, Trash2, Camera, Square, Type } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const API_Base = "http://localhost:8000";
 
@@ -7,6 +8,7 @@ const CameraConfig = () => {
     const [cameras, setCameras] = useState([]);
     const [selectedCamId, setSelectedCamId] = useState(null);
     const [loading, setLoading] = useState(false);
+    const { token } = useAuth(); // Auth Token
 
     // Form State
     const [camForm, setCamForm] = useState({ name: '', source: '', type: 'rtsp', features: [] });
@@ -25,11 +27,16 @@ const CameraConfig = () => {
     const canvasRef = useRef(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [currentPoints, setCurrentPoints] = useState([]);
-    const [snapshot, setSnapshot] = useState(null); // URL of snapshot
+
+    // Auth Headers Helper
+    const authHeaders = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+    };
 
     useEffect(() => {
-        fetchCameras();
-    }, []);
+        if (token) fetchCameras();
+    }, [token]);
 
     useEffect(() => {
         if (selectedCamId) {
@@ -38,21 +45,21 @@ const CameraConfig = () => {
             // Reset form
             setCamForm({ name: '', source: '', type: 'rtsp', features: [] });
             setZones([]);
-            setSnapshot(null);
         }
     }, [selectedCamId]);
 
     const fetchCameras = async () => {
+        if (!token) return;
         try {
-            const res = await fetch(`${API_Base}/cameras`);
+            const res = await fetch(`${API_Base}/cameras`, { headers: { Authorization: `Bearer ${token}` } });
             if (res.ok) setCameras(await res.json());
         } catch (e) {
             console.error(e);
-            // alert("Failed to connect to backend."); // Optional: don't spam on load
         }
     };
 
     const loadCameraDetails = async (id) => {
+        if (!token) return;
         setLoading(true);
         try {
             const cam = cameras.find(c => c.id === parseInt(id));
@@ -64,10 +71,8 @@ const CameraConfig = () => {
                     features: cam.features ? cam.features.split(',') : []
                 });
 
-                const zRes = await fetch(`${API_Base}/cameras/${id}/zones`);
+                const zRes = await fetch(`${API_Base}/cameras/${id}/zones`, { headers: { Authorization: `Bearer ${token}` } });
                 if (zRes.ok) setZones(await zRes.json());
-
-                setSnapshot(`${API_Base}/video_feed?id=${id}&t=${Date.now()}`);
             }
         } catch (e) {
             console.error(e);
@@ -78,14 +83,14 @@ const CameraConfig = () => {
 
     const handleSaveCamera = async () => {
         if (selectedCamId) {
-            alert("Editing existing camera settings not implemented in verify pass. Please create new.");
+            alert("Editing existing camera settings not implemented. Please create new.");
             return;
         }
 
         try {
             const res = await fetch(`${API_Base}/cameras`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: authHeaders,
                 body: JSON.stringify(camForm)
             });
             if (res.ok) {
@@ -94,11 +99,12 @@ const CameraConfig = () => {
                 fetchCameras();
                 setSelectedCamId(data.id);
             } else {
-                alert("Failed to save (Server Error).");
+                const err = await res.json();
+                alert(`Failed to save: ${err.detail || 'Server Error'}`);
             }
         } catch (e) {
             console.error(e);
-            alert("Failed to connect to server. Check if backend is running.");
+            alert("Failed to connect to server.");
         }
     };
 
@@ -122,7 +128,7 @@ const CameraConfig = () => {
 
         const res = await fetch(`${API_Base}/cameras/${selectedCamId}/zones`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders,
             body: JSON.stringify(newZone)
         });
 
@@ -133,14 +139,20 @@ const CameraConfig = () => {
     };
 
     const handleDeleteZone = async (zid) => {
-        await fetch(`${API_Base}/zones/${zid}`, { method: 'DELETE' });
+        await fetch(`${API_Base}/zones/${zid}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` }
+        });
         loadCameraDetails(selectedCamId);
     };
 
     const handleDeleteCamera = async () => {
         if (!selectedCamId || !confirm("Are you sure you want to delete this camera? This cannot be undone.")) return;
         try {
-            const res = await fetch(`${API_Base}/cameras/${selectedCamId}`, { method: 'DELETE' });
+            const res = await fetch(`${API_Base}/cameras/${selectedCamId}`, {
+                method: 'DELETE',
+                headers: { Authorization: `Bearer ${token}` }
+            });
             if (res.ok) {
                 alert("Camera Deleted");
                 setSelectedCamId(null);
@@ -162,11 +174,28 @@ const CameraConfig = () => {
         const y = e.clientY - rect.top;
 
         // Scale to actual frame size (assuming 1280x720 internal, but displayed smaller)
-        // We need to map display coordinates to 1280x720
         const scaleX = 1280 / rect.width;
         const scaleY = 720 / rect.height;
 
         setCurrentPoints([...currentPoints, [Math.round(x * scaleX), Math.round(y * scaleY)]]);
+    };
+
+    // Helper to extract color from Zone Type object or fallback
+    const getZoneColor = (typeId) => {
+        const t = ZONE_TYPES.find(x => x.id === typeId);
+        return t ? t.color : 'red';
+    };
+
+    // Helper to convert color name to rgba for fill
+    const getZoneFill = (color) => {
+        const map = {
+            'red': 'rgba(255, 0, 0, 0.2)',
+            'yellow': 'rgba(255, 255, 0, 0.2)',
+            'green': 'rgba(0, 255, 0, 0.2)',
+            'orange': 'rgba(255, 165, 0, 0.2)',
+            'blue': 'rgba(0, 0, 255, 0.2)'
+        };
+        return map[color] || 'rgba(255, 255, 255, 0.2)';
     };
 
     return (
@@ -278,8 +307,8 @@ const CameraConfig = () => {
                         )}
 
                         <div className="relative aspect-video bg-black rounded-lg overflow-hidden border border-gray-700 mb-4">
-                            {/* Only show feed/snapshot if saved */}
-                            <img src={`${API_Base}/video_feed?id=${selectedCamId}`} className="w-full h-full object-contain opacity-50" />
+                            {/* Feed Snapshot */}
+                            <img src={`${API_Base}/video_feed?id=${selectedCamId}&token=${token}`} className="w-full h-full object-contain opacity-50" />
 
                             {/* Canvas Layer */}
                             <canvas
@@ -292,7 +321,6 @@ const CameraConfig = () => {
 
                             {/* Use Effect to draw zones on canvas */}
                             {(() => {
-                                // Simple inline render logic for React
                                 if (canvasRef.current) {
                                     const ctx = canvasRef.current.getContext('2d');
                                     ctx.clearRect(0, 0, 1280, 720);
@@ -305,15 +333,12 @@ const CameraConfig = () => {
                                             ctx.moveTo(pts[0][0], pts[0][1]);
                                             pts.forEach(p => ctx.lineTo(p[0], p[1]));
                                             ctx.closePath();
-                                            ctx.strokeStyle = ZONE_TYPES.find(t => t.id === z.type)?.color || 'red';
+                                            const color = getZoneColor(z.type);
+                                            ctx.strokeStyle = color;
                                             ctx.lineWidth = 4;
                                             ctx.stroke();
-                                            // Only fill if not line
                                             if (z.type !== 'traffic_line') {
-                                                ctx.fillStyle = (ZONE_TYPES.find(t => t.id === z.type)?.color || 'red').replace(')', ', 0.2)').replace('rgb', 'rgba').replace(/[a-z]/g, '') === 'red' ? 'rgba(255,0,0,0.2)' : 'rgba(255,255,255,0.2)';
-                                                // Simplified opacity hack or just specific colors 
-                                                // Actually let's just use simple opacity.
-                                                ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                                                ctx.fillStyle = getZoneFill(color);
                                                 ctx.fill();
                                             }
                                             ctx.fillStyle = 'white';

@@ -11,6 +11,30 @@ class DatabaseManager:
 
     def create_tables(self):
         cursor = self.conn.cursor()
+        
+        # 1. Access Control Tables
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL, -- 'admin', 'store_user', 'employee'
+                store_id INTEGER, -- Nullable for admin
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS stores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                owner_user_id INTEGER,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(owner_user_id) REFERENCES users(id)
+            )
+        """)
+
+        # 2. Application Tables
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,15 +51,23 @@ class DatabaseManager:
                 source TEXT,
                 type TEXT,
                 features TEXT DEFAULT '',
-                is_active BOOLEAN DEFAULT 1
+                is_active BOOLEAN DEFAULT 1,
+                store_id INTEGER,
+                FOREIGN KEY(store_id) REFERENCES stores(id)
             )
         """)
-        # Migration: Add features column if not exists (for existing DBs)
+
+        # Migrations
         try:
             cursor.execute("ALTER TABLE cameras ADD COLUMN features TEXT DEFAULT ''")
         except sqlite3.OperationalError:
-            pass # Column likely exists
-            
+            pass 
+        
+        try:
+            cursor.execute("ALTER TABLE cameras ADD COLUMN store_id INTEGER")
+        except sqlite3.OperationalError:
+            pass
+
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS zones (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,17 +86,113 @@ class DatabaseManager:
         cursor.execute("INSERT INTO events (event_type, value) VALUES (?, ?)", (event_type, str(value)))
         self.conn.commit()
 
-    # --- Camera CRUD ---
-    def add_camera(self, name, source, type="rtsp", features=""):
+    # --- User & Store CRUD ---
+    def get_user_by_username(self, username):
         cursor = self.conn.cursor()
-        cursor.execute("INSERT INTO cameras (name, source, type, features) VALUES (?, ?, ?, ?)", (name, source, type, features))
+        cursor.execute("SELECT id, username, password_hash, role, store_id FROM users WHERE username = ?", (username,))
+        row = cursor.fetchone()
+        if row:
+            return {"id": row[0], "username": row[1], "password_hash": row[2], "role": row[3], "store_id": row[4]}
+        return None
+    
+    def get_user_by_id(self, user_id):
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT id, username, password_hash, role, store_id FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        if row:
+            return {"id": row[0], "username": row[1], "password_hash": row[2], "role": row[3], "store_id": row[4]}
+        return None
+
+    def create_user(self, username, password_hash, role, store_id=None):
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("INSERT INTO users (username, password_hash, role, store_id) VALUES (?, ?, ?, ?)", 
+                           (username, password_hash, role, store_id))
+            self.conn.commit()
+            return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None # Username exists
+
+    def create_store(self, name, owner_user_id=None):
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("INSERT INTO stores (name, owner_user_id) VALUES (?, ?)", (name, owner_user_id))
+            self.conn.commit()
+            return cursor.lastrowid
+        except sqlite3.IntegrityError:
+            return None
+            
+    def get_all_stores(self):
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT id, name, owner_user_id FROM stores")
+        rows = cursor.fetchall()
+        stores = []
+        for r in rows:
+            stores.append({"id": r[0], "name": r[1], "owner_user_id": r[2]})
+        return stores
+
+    def delete_store(self, store_id):
+        cursor = self.conn.cursor()
+        # Ensure store exists
+        cursor.execute("SELECT id FROM stores WHERE id = ?", (store_id,))
+        if not cursor.fetchone():
+            return False
+        
+        # Logic: Delete Store -> Delete Users -> Delete Cameras -> Delete Zones
+        # 1. Get associated cameras and delete them
+        cursor.execute("SELECT id FROM cameras WHERE store_id = ?", (store_id,))
+        cams = cursor.fetchall()
+        for c in cams:
+             self.delete_camera(c[0]) # Helper re-use
+             
+        # 2. Delete users (Store Users & Employees)
+        cursor.execute("DELETE FROM users WHERE store_id = ?", (store_id,))
+        
+        # 3. Delete Store
+        cursor.execute("DELETE FROM stores WHERE id = ?", (store_id,))
+        self.conn.commit()
+        return True
+
+    def get_users(self, role_filter=None, store_id=None):
+        cursor = self.conn.cursor()
+        query = "SELECT id, username, password_hash, role, store_id FROM users WHERE 1=1"
+        params = []
+        
+        if role_filter:
+            query += " AND role = ?"
+            params.append(role_filter)
+            
+        if store_id:
+            query += " AND store_id = ?"
+            params.append(store_id)
+            
+        cursor.execute(query, tuple(params))
+        rows = cursor.fetchall()
+        users = []
+        for r in rows:
+            users.append({"id": r[0], "username": r[1], "password_hash": r[2], "role": r[3], "store_id": r[4]})
+        return users
+
+    def delete_user(self, user_id):
+        cursor = self.conn.cursor()
+        cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        self.conn.commit()
+
+    # --- Camera CRUD ---
+    def add_camera(self, name, source, type="rtsp", features="", store_id=None):
+        cursor = self.conn.cursor()
+        cursor.execute("INSERT INTO cameras (name, source, type, features, store_id) VALUES (?, ?, ?, ?, ?)", 
+                       (name, source, type, features, store_id))
         self.conn.commit()
         return cursor.lastrowid
 
-    def get_cameras(self):
+    def get_cameras(self, store_id=None):
         cursor = self.conn.cursor()
-        # Re-query with explicitly name columns to be safe
-        cursor.execute("SELECT id, name, source, type, is_active, features FROM cameras")
+        if store_id:
+             cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras WHERE store_id = ?", (store_id,))
+        else:
+             cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras")
+             
         rows = cursor.fetchall()
         cameras = []
         for r in rows:
@@ -74,18 +202,19 @@ class DatabaseManager:
                 "source": r[2], 
                 "type": r[3], 
                 "is_active": bool(r[4]),
-                "features": r[5] if r[5] else ""
+                "features": r[5] if r[5] else "",
+                "store_id": r[6]
             })
         return cameras
 
     def get_camera(self, cam_id):
         cursor = self.conn.cursor()
-        cursor.execute("SELECT id, name, source, type, is_active, features FROM cameras WHERE id = ?", (cam_id,))
+        cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras WHERE id = ?", (cam_id,))
         r = cursor.fetchone()
         if r:
             return {
                 "id": r[0], "name": r[1], "source": r[2], "type": r[3], 
-                "is_active": bool(r[4]), "features": r[5] if r[5] else ""
+                "is_active": bool(r[4]), "features": r[5] if r[5] else "", "store_id": r[6]
             }
         return None
 
@@ -144,7 +273,11 @@ class DatabaseManager:
             GROUP BY hour
             ORDER BY count DESC
         """
-        return pd.read_sql_query(query, self.conn)
+        try:
+            return pd.read_sql_query(query, self.conn)
+        except Exception:
+            # Fallback for empty DB or other errors
+            return pd.DataFrame()
 
     def close(self):
         self.conn.close()

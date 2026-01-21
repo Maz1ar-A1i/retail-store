@@ -4,3 +4,9 @@ supervision
 tabulate
 mediapipe==0.10.9
 protobuf
+fastapi
+uvicorn
+bcrypt
+python-jose[cryptography]
+python-multipart
+pandas
