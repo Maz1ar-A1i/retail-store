@@ -113,7 +113,7 @@ const Dashboard = () => {
                     color="border-yellow-500/20"
                 />
                 <StatCard
-                    title="Security Status"
+                    title="Prohibited Zone Status"
                     value={security.alerts.length > 0 ? "Alert" : "Safe"}
                     subtitle="Monitoring active zones"
                     icon={<Shield className={security.alerts.length > 0 ? "text-red-500" : "text-emerald-400"} />}

@@ -16,7 +16,7 @@ const Layout = () => {
     if (user?.role === 'admin') {
         navItems.push({ path: '/admin/stores', label: 'Manage Stores', icon: <Store size={20} /> });
     } else if (user?.role === 'store_user') {
-        navItems.push({ path: '/store/employees', label: 'Manage Employees', icon: <Users size={20} /> });
+        navItems.push({ path: '/store/employees', label: 'Staff Monitoring', icon: <Users size={20} /> });
     }
 
     // Common items at bottom

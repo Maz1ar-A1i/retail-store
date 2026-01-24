@@ -11,15 +11,15 @@ const CameraConfig = () => {
     const { token } = useAuth(); // Auth Token
 
     // Form State
-    const [camForm, setCamForm] = useState({ name: '', source: '', type: 'rtsp', features: [] });
+    const [camForm, setCamForm] = useState({ name: '', source: '', type: 'rtsp', features: [], start_time: '', end_time: '', is_continuous: true });
     const [zones, setZones] = useState([]);
 
     const ZONE_TYPES = [
-        { id: 'restricted', label: 'Restricted Area (Security)', color: 'red' },
-        { id: 'traffic_line', label: 'Traffic Line (Footfall)', color: 'yellow' },
-        { id: 'cash_zone', label: 'Cash Counter (Sales)', color: 'green' },
-        { id: 'queue_zone', label: 'Queue Area (Sales)', color: 'orange' },
-        { id: 'product_zone', label: 'Product Shelf (Inventory)', color: 'blue' }
+        { id: 'restricted', label: 'Restricted Area', color: 'red' },
+        { id: 'traffic_line', label: 'Footfall Line (Visitors)', color: 'yellow' },
+        { id: 'cash_zone', label: 'Counter (Customers)', color: 'green' },
+        { id: 'queue_zone', label: 'Queue Area (Customers)', color: 'orange' },
+        { id: 'product_zone', label: 'Product Shelf (Analytics)', color: 'blue' }
     ];
     const [zoneType, setZoneType] = useState('restricted');
 
@@ -43,7 +43,7 @@ const CameraConfig = () => {
             loadCameraDetails(selectedCamId);
         } else {
             // Reset form
-            setCamForm({ name: '', source: '', type: 'rtsp', features: [] });
+            setCamForm({ name: '', source: '', type: 'rtsp', features: [], start_time: '', end_time: '', is_continuous: true });
             setZones([]);
         }
     }, [selectedCamId]);
@@ -68,7 +68,11 @@ const CameraConfig = () => {
                     name: cam.name,
                     source: cam.source,
                     type: cam.type,
-                    features: cam.features ? cam.features.split(',') : []
+
+                    features: cam.features ? cam.features.split(',') : [],
+                    start_time: cam.start_time || '',
+                    end_time: cam.end_time || '',
+                    is_continuous: cam.is_continuous === undefined ? true : cam.is_continuous
                 });
 
                 const zRes = await fetch(`${API_Base}/cameras/${id}/zones`, { headers: { Authorization: `Bearer ${token}` } });
@@ -117,7 +121,7 @@ const CameraConfig = () => {
 
         // Validation for Line
         if (zoneType === 'traffic_line' && currentPoints.length !== 2) {
-            return alert("Traffic Line must have exactly 2 points (Start -> End).");
+            return alert("Footfall Line must have exactly 2 points (Start -> End).");
         }
 
         const newZone = {
@@ -249,21 +253,68 @@ const CameraConfig = () => {
                     <div>
                         <label className="block text-sm text-gray-400 mb-1">Features</label>
                         <div className="flex flex-wrap gap-2">
-                            {['traffic', 'sales', 'inventory', 'security', 'employee'].map(f => (
-                                <label key={f} className="flex items-center gap-2 bg-gray-800 px-2 py-1 rounded cursor-pointer">
-                                    <input type="checkbox"
-                                        checked={camForm.features.includes(f)}
-                                        onChange={() => {
-                                            const newF = camForm.features.includes(f)
-                                                ? camForm.features.filter(x => x !== f)
-                                                : [...camForm.features, f];
-                                            setCamForm({ ...camForm, features: newF });
-                                        }}
-                                    />
-                                    <span className="capitalize text-sm">{f}</span>
-                                </label>
-                            ))}
+                            {['traffic', 'sales', 'inventory', 'security', 'employee'].map(f => {
+                                const labels = {
+                                    traffic: 'Visitors Foot Fall',
+                                    sales: 'Customers at Counter',
+                                    inventory: 'Category Performance',
+                                    security: 'Prohibited Zone',
+                                    employee: 'Staff Monitoring'
+                                };
+                                return (
+                                    <label key={f} className="flex items-center gap-2 bg-gray-800 px-2 py-1 rounded cursor-pointer">
+                                        <input type="checkbox"
+                                            checked={camForm.features.includes(f)}
+                                            onChange={() => {
+                                                const newF = camForm.features.includes(f)
+                                                    ? camForm.features.filter(x => x !== f)
+                                                    : [...camForm.features, f];
+                                                setCamForm({ ...camForm, features: newF });
+                                            }}
+                                        />
+                                        <span className="capitalize text-sm">{labels[f] || f}</span>
+                                    </label>
+                                );
+                            })}
                         </div>
+                    </div>
+                </div>
+
+                <div className="mb-8 border-t border-gray-800 pt-6">
+                    <h3 className="text-lg font-bold mb-4">Scheduling</h3>
+                    <div className="flex items-center gap-6">
+                        <label className="flex items-center gap-2 bg-gray-800 px-3 py-2 rounded cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={camForm.is_continuous}
+                                onChange={e => setCamForm({ ...camForm, is_continuous: e.target.checked })}
+                            />
+                            <span>Run Camera Continuously</span>
+                        </label>
+
+                        {!camForm.is_continuous && (
+                            <div className="flex items-center gap-4">
+                                <div>
+                                    <label className="text-sm text-gray-400 block mb-1">Start Time</label>
+                                    <input
+                                        type="time"
+                                        className="bg-gray-800 border border-gray-700 rounded p-2"
+                                        value={camForm.start_time}
+                                        onChange={e => setCamForm({ ...camForm, start_time: e.target.value })}
+                                    />
+                                </div>
+                                <span className="text-gray-500 font-bold">TO</span>
+                                <div>
+                                    <label className="text-sm text-gray-400 block mb-1">End Time</label>
+                                    <input
+                                        type="time"
+                                        className="bg-gray-800 border border-gray-700 rounded p-2"
+                                        value={camForm.end_time}
+                                        onChange={e => setCamForm({ ...camForm, end_time: e.target.value })}
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
 

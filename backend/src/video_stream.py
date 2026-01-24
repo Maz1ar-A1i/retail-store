@@ -16,8 +16,19 @@ class WebcamVideoStream:
         self.src = src
         self.stream_url = int(src) if isinstance(src, str) and src.isdigit() else url
         
-        self.stream = cv2.VideoCapture(self.stream_url, cv2.CAP_FFMPEG)
+        if isinstance(self.stream_url, int):
+            # Local Webcam: Auto-backend (or CAP_DSHOW on Windows)
+            self.stream = cv2.VideoCapture(self.stream_url)
+        else:
+            # RTSP/Network: Force FFMPEG
+            self.stream = cv2.VideoCapture(self.stream_url, cv2.CAP_FFMPEG)
+            
+        if not self.stream.isOpened():
+            print(f"[WebcamVideoStream] Error: Could not open video source {self.stream_url}")
+
         (self.grabbed, self.frame) = self.stream.read()
+        if not self.grabbed:
+            print(f"[WebcamVideoStream] Warning: Initial frame read failed for {self.stream_url}")
         
         self.stopped = False
         self.lock = Lock()

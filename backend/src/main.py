@@ -103,9 +103,9 @@ def main():
         dashboard = [
             ["Visitors In", traffic_stats[0]],
             ["Visitors Out", traffic_stats[1]],
-            ["Queue Len", sales_stats['queue_length']],
+            ["Customers Queue", sales_stats['queue_length']],
             ["Avg Wait", f"{sales_stats['avg_wait_sec']}s"],
-            ["Cash Visits", sales_stats['cash_visits']]
+            ["Counter Visits", sales_stats['cash_visits']]
         ]
         
         # Display Text

@@ -1,3 +1,4 @@
+print("DEBUG: Server script started")
 import cv2
 import threading
 from fastapi import FastAPI, Response, HTTPException, Query, Depends, status
@@ -27,6 +28,8 @@ app.add_middleware(
 
 # Global State
 manager = CameraManager()
+# Initialize DB Tables once
+manager.db.create_tables()
 # Load initial cameras from DB on startup
 manager.load_cameras_from_db()
 
@@ -37,6 +40,9 @@ class CameraInput(BaseModel):
     type: str = "rtsp" # or "webcam"
     features: list[str] = []
     store_id: Optional[int] = None # Admin can set this
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    is_continuous: bool = True
 
 class ZoneInput(BaseModel):
     name: str
@@ -273,7 +279,10 @@ def add_camera(cam: CameraInput, current_user: dict = Depends(get_current_user))
              pass
     
     features_str = ",".join(cam.features)
-    new_id = manager.add_camera(cam.name, cam.source, cam.type, features_str, target_store_id)
+    new_id = manager.add_camera(
+        cam.name, cam.source, cam.type, features_str, target_store_id, 
+        start_time=cam.start_time, end_time=cam.end_time, is_continuous=cam.is_continuous
+    )
     return {"status": "success", "id": new_id, "message": f"Camera {cam.name} added."}
 
 @app.delete("/cameras/{cam_id}")
@@ -389,10 +398,9 @@ def generate_frames(cam_id):
     while True:
         frame = manager.get_frame(cam_id)
         if frame is None:
-            time.sleep(0.1)
-            yield (b'--frame\r\n' b'Content-Type: image/jpeg\r\n\r\n' + b'' + b'\r\n') # Empty or retry
-            continue
-        
+            time.sleep(0.01)
+            continue # Skip invalid frames instead of yielding empty content which might break client
+            
         try:
             ret, buffer = cv2.imencode('.jpg', frame)
             if ret:
@@ -435,7 +443,7 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     writer.writerow(["Report Generated", time.strftime("%Y-%m-%d %H:%M:%S")])
     writer.writerow([])
     
-    writer.writerow(["Camera ID", "Name", "Modules Enabled", "Traffic In", "Traffic Out", "Sales Visits", "Queue Len", "Security Alerts Count"])
+    writer.writerow(["Camera ID", "Name", "Modules Enabled", "Visitors Foot Fall In", "Visitors Foot Fall Out", "Customers at Counter Visits", "Customers Queue Len", "Prohibited Zone Alerts Count"])
     
     target_store_id = current_user['store_id'] if current_user['role'] != 'admin' else None
 

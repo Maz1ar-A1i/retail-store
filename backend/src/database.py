@@ -7,7 +7,7 @@ DB_PATH = "detcount.db"
 class DatabaseManager:
     def __init__(self):
         self.conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-        self.create_tables()
+        # self.create_tables() # Removed automatic creation to prevent locking
 
     def create_tables(self):
         cursor = self.conn.cursor()
@@ -51,6 +51,9 @@ class DatabaseManager:
                 source TEXT,
                 type TEXT,
                 features TEXT DEFAULT '',
+                start_time TEXT,
+                end_time TEXT,
+                is_continuous BOOLEAN DEFAULT 1,
                 is_active BOOLEAN DEFAULT 1,
                 store_id INTEGER,
                 FOREIGN KEY(store_id) REFERENCES stores(id)
@@ -68,6 +71,19 @@ class DatabaseManager:
         except sqlite3.OperationalError:
             pass
 
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cursor.execute("ALTER TABLE cameras ADD COLUMN start_time TEXT")
+        except sqlite3.OperationalError: pass
+        try:
+            cursor.execute("ALTER TABLE cameras ADD COLUMN end_time TEXT")
+        except sqlite3.OperationalError: pass
+        try:
+            cursor.execute("ALTER TABLE cameras ADD COLUMN is_continuous BOOLEAN DEFAULT 1")
+        except sqlite3.OperationalError: pass
+        
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS zones (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,19 +195,19 @@ class DatabaseManager:
         self.conn.commit()
 
     # --- Camera CRUD ---
-    def add_camera(self, name, source, type="rtsp", features="", store_id=None):
+    def add_camera(self, name, source, type="rtsp", features="", store_id=None, start_time=None, end_time=None, is_continuous=True):
         cursor = self.conn.cursor()
-        cursor.execute("INSERT INTO cameras (name, source, type, features, store_id) VALUES (?, ?, ?, ?, ?)", 
-                       (name, source, type, features, store_id))
+        cursor.execute("INSERT INTO cameras (name, source, type, features, store_id, start_time, end_time, is_continuous) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", 
+                       (name, source, type, features, store_id, start_time, end_time, 1 if is_continuous else 0))
         self.conn.commit()
         return cursor.lastrowid
 
     def get_cameras(self, store_id=None):
         cursor = self.conn.cursor()
         if store_id:
-             cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras WHERE store_id = ?", (store_id,))
+             cursor.execute("SELECT id, name, source, type, is_active, features, store_id, start_time, end_time, is_continuous FROM cameras WHERE store_id = ?", (store_id,))
         else:
-             cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras")
+             cursor.execute("SELECT id, name, source, type, is_active, features, store_id, start_time, end_time, is_continuous FROM cameras")
              
         rows = cursor.fetchall()
         cameras = []
@@ -203,18 +219,23 @@ class DatabaseManager:
                 "type": r[3], 
                 "is_active": bool(r[4]),
                 "features": r[5] if r[5] else "",
-                "store_id": r[6]
+                "features": r[5] if r[5] else "",
+                "store_id": r[6],
+                "start_time": r[7],
+                "end_time": r[8],
+                "is_continuous": bool(r[9])
             })
         return cameras
 
     def get_camera(self, cam_id):
         cursor = self.conn.cursor()
-        cursor.execute("SELECT id, name, source, type, is_active, features, store_id FROM cameras WHERE id = ?", (cam_id,))
+        cursor.execute("SELECT id, name, source, type, is_active, features, store_id, start_time, end_time, is_continuous FROM cameras WHERE id = ?", (cam_id,))
         r = cursor.fetchone()
         if r:
             return {
                 "id": r[0], "name": r[1], "source": r[2], "type": r[3], 
-                "is_active": bool(r[4]), "features": r[5] if r[5] else "", "store_id": r[6]
+                "is_active": bool(r[4]), "features": r[5] if r[5] else "", "store_id": r[6],
+                "start_time": r[7], "end_time": r[8], "is_continuous": bool(r[9])
             }
         return None
 

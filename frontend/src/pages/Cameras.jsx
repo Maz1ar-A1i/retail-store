@@ -37,7 +37,7 @@ const LiveStatsPanel = ({ camId, features }) => {
         <div className="space-y-4">
             {features.includes('traffic') && stats.traffic && (
                 <div className="bg-gray-800 p-3 rounded border border-blue-900/30">
-                    <h4 className="text-blue-400 text-xs font-bold uppercase mb-2">Traffic</h4>
+                    <h4 className="text-blue-400 text-xs font-bold uppercase mb-2">Visitors Foot Fall</h4>
                     <div className="flex justify-between">
                         <div className="text-center"><div className="text-xl font-mono">{stats.traffic.in}</div><div className="text-[10px] text-gray-500">IN</div></div>
                         <div className="text-center"><div className="text-xl font-mono">{stats.traffic.out}</div><div className="text-[10px] text-gray-500">OUT</div></div>
@@ -47,7 +47,7 @@ const LiveStatsPanel = ({ camId, features }) => {
 
             {features.includes('sales') && stats.sales && (
                 <div className="bg-gray-800 p-3 rounded border border-yellow-900/30">
-                    <h4 className="text-yellow-400 text-xs font-bold uppercase mb-2">Sales / Queue</h4>
+                    <h4 className="text-yellow-400 text-xs font-bold uppercase mb-2">Customers at Counter</h4>
                     <div className="flex justify-between">
                         <div className="text-center"><div className="text-xl font-mono">{stats.sales.queue_length || 0}</div><div className="text-[10px] text-gray-500">QUEUE</div></div>
                         <div className="text-center"><div className="text-xl font-mono">{stats.sales.avg_wait_sec || 0}s</div><div className="text-[10px] text-gray-500">WAIT</div></div>
@@ -57,7 +57,7 @@ const LiveStatsPanel = ({ camId, features }) => {
 
             {features.includes('employee') && stats.employee && (
                 <div className="bg-gray-800 p-3 rounded border border-purple-900/30">
-                    <h4 className="text-purple-400 text-xs font-bold uppercase mb-2">Employee Activity</h4>
+                    <h4 className="text-purple-400 text-xs font-bold uppercase mb-2">Staff Monitoring</h4>
                     <div className="space-y-2">
                         {Object.entries(stats.employee.states || {}).length === 0 && (
                             <div className="text-xs text-gray-500 italic">No employees detected.</div>
@@ -88,11 +88,13 @@ const Cameras = () => {
 
     useEffect(() => {
         fetchCameras();
+        const interval = setInterval(() => fetchCameras(true), 5000); // Auto-refresh every 5s silently
+        return () => clearInterval(interval);
     }, [token]);
 
-    const fetchCameras = async () => {
+    const fetchCameras = async (silent = false) => {
         if (!token) return;
-        setLoading(true);
+        if (!silent) setLoading(true);
         try {
             const res = await fetch(`${API_Base}/cameras`, {
                 headers: { Authorization: `Bearer ${token}` }

@@ -85,7 +85,7 @@ const StoreEmployees = () => {
         <div>
             <header className="mb-8 flex justify-between items-center">
                 <div>
-                    <h2 className="text-3xl font-bold">Manage Employees</h2>
+                    <h2 className="text-3xl font-bold">Staff Monitoring</h2>
                     <p className="text-gray-400">View and manage staff access for your store.</p>
                 </div>
                 <button

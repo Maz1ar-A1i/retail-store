@@ -3,6 +3,7 @@ import threading
 import time
 from src.utils import supervision_stub as sv
 from src.database import DatabaseManager
+import datetime
 from src import config
 from src.video_stream import WebcamVideoStream
 
@@ -156,6 +157,10 @@ class CameraManager:
              print(f"[ERROR] Model load failed: {e}")
              self.model = None
 
+        # Start Scheduler Thread
+        self.scheduler_thread = threading.Thread(target=self.run_scheduler, daemon=True)
+        self.scheduler_thread.start()
+
     def load_cameras_from_db(self):
         """
         Syncs running cameras with DB state.
@@ -169,8 +174,8 @@ class CameraManager:
             if cam_data['is_active']:
                 self.start_camera(cam_id)
 
-    def add_camera(self, name, source, type="rtsp", features="", store_id=None):
-        new_id = self.db.add_camera(name, source, type, features, store_id)
+    def add_camera(self, name, source, type="rtsp", features="", store_id=None, start_time=None, end_time=None, is_continuous=True):
+        new_id = self.db.add_camera(name, source, type, features, store_id, start_time, end_time, is_continuous)
         # Auto-start so user can configure zones immediately
         self.start_camera(new_id)
         return new_id
@@ -200,15 +205,77 @@ class CameraManager:
         )
         self.cameras[cam_id] = setup
         setup.start()
+        self.db.update_camera_status(cam_id, True)
 
     def stop_camera(self, cam_id):
         if cam_id in self.cameras:
             self.cameras[cam_id].stop()
             del self.cameras[cam_id]
+            self.db.update_camera_status(cam_id, False)
 
     def delete_camera(self, cam_id):
         self.stop_camera(cam_id)
         self.db.delete_camera(cam_id)
+
+    def run_scheduler(self):
+        """
+        Background thread to manage camera start/stops based on schedule.
+        """
+        print("[CameraManager] Scheduler started.")
+        while True:
+            time.sleep(30) # Check every 30s
+            try:
+                # Reload camera configs to get latest schedule
+                db_cams = self.db.get_cameras()
+                
+                current_time = datetime.datetime.now().time()
+                
+                for cam_data in db_cams:
+                    cam_id = cam_data['id']
+                    
+                    # If camera deleted but still in DB list (race condition), skip
+                    
+                    # 1. Continuous Mode
+                    if cam_data.get('is_continuous'):
+                        # Should be running
+                        if cam_id not in self.cameras or not self.cameras[cam_id].is_running:
+                            print(f"[Scheduler] Auto-starting continuous camera {cam_id}")
+                            self.start_camera(cam_id)
+                        continue
+                        
+                    # 2. Scheduled Mode
+                    start_str = cam_data.get('start_time')
+                    end_str = cam_data.get('end_time')
+                    
+                    if not start_str or not end_str:
+                         continue # Incomplete schedule, ignore
+                         
+                    try:
+                        start_time = datetime.datetime.strptime(start_str, "%H:%M").time()
+                        end_time = datetime.datetime.strptime(end_str, "%H:%M").time()
+                        
+                        # Logic: Start if within range, Stop if outside
+                        # Handle overnight schedule (End < Start)
+                        should_run = False
+                        if start_time < end_time:
+                            should_run = start_time <= current_time <= end_time
+                        else: # Overnight
+                            should_run = start_time <= current_time or current_time <= end_time
+                            
+                        if should_run:
+                            if cam_id not in self.cameras or not self.cameras[cam_id].is_running:
+                                print(f"[Scheduler] Schedule Match: Starting camera {cam_id}")
+                                self.start_camera(cam_id)
+                        else:
+                            if cam_id in self.cameras and self.cameras[cam_id].is_running:
+                                print(f"[Scheduler] Schedule End: Stopping camera {cam_id}")
+                                self.stop_camera(cam_id)
+                                
+                    except ValueError:
+                        print(f"[Scheduler] Invalid time format for camera {cam_id}")
+                        
+            except Exception as e:
+                print(f"[Scheduler] Error: {e}")
 
     def get_all_stats(self, store_id=None):
         """
