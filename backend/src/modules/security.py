@@ -41,23 +41,48 @@ class SecurityMonitor:
 
     def update(self, detections):
         alerts = []
+        is_breached = False
+        current_time = datetime.datetime.now().timestamp()
         
-        # 7. No-Go Zone (Dynamic)
+        # Check for ANY person (class 0) in the frame
+        person_detected = False
+        if detections.class_id is not None:
+             if 0 in detections.class_id:
+                 person_detected = True
+
+        if person_detected:
+             is_breached = True
+             # Cooldown for ALERT Log
+             if not (hasattr(self, 'last_alert_time') and (current_time - self.last_alert_time < 5)):
+                 alerts.append("ALERT: Person detected in Prohibited Zone!")
+                 self.db.log_event("security_alert", "prohibited_zone_breach")
+                 self.last_alert_time = current_time
+
+        # 7. No-Go Zone (Dynamic) - KEEPING EXISTING LOGIC AS FALLBACK OR SPECIFIC ZONES
         if hasattr(self, 'zone_objects'):
             for z_item in self.zone_objects:
                 is_in = z_item['zone'].trigger(detections=detections)
                 if is_in.any():
-                    alerts.append(f"ALERT: Restricted Zone '{z_item['name']}' Breach!")
-                    self.db.log_event("security_alert", f"restricted_zone_breach_{z_item['name']}")
+                    is_breached = True # Specific zone breach
+                    # Deduplicate if we already alerted for generic person
+                    if not (hasattr(self, 'last_alert_time') and (current_time - self.last_alert_time < 5)):
+                         if "ALERT: Person detected in Prohibited Zone!" not in alerts:
+                            alerts.append(f"ALERT: Restricted Zone '{z_item['name']}' Breach!")
+                            self.db.log_event("security_alert", f"restricted_zone_breach_{z_item['name']}")
+                            self.last_alert_time = current_time
             
-        # 8. After Hours
+        # 8. After Hours - KEEPING EXISTING LOGIC
         if self.is_after_hours():
-            # If ANY person detected anywhere in frame
             if len(detections) > 0:
-                alerts.append("ALERT: Person detected AFTER HOURS!")
-                self.db.log_event("security_alert", "after_hours_breach")
+                 is_breached = True
+                 if not (hasattr(self, 'last_alert_time') and (current_time - self.last_alert_time < 5)):
+                     # Deduplicate
+                     if "ALERT: Person detected in Prohibited Zone!" not in alerts:
+                        alerts.append("ALERT: Person detected AFTER HOURS!")
+                        self.db.log_event("security_alert", "after_hours_breach")
+                        self.last_alert_time = current_time
                 
-        return {"alerts": alerts}
+        return {"alerts": alerts, "is_breached": is_breached}
 
     def annotate(self, frame):
         # Annotate dynamic zones

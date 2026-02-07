@@ -15,7 +15,25 @@ from src.database import DatabaseManager
 from src.camera_manager import CameraManager
 from src.auth import get_current_user, create_access_token, verify_password, get_password_hash
 
-app = FastAPI()
+from contextlib import asynccontextmanager
+
+# Global State
+manager = CameraManager()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    print("DEBUG: Server startup")
+    # Initialize DB Tables once
+    manager.db.create_tables()
+    # Load initial cameras from DB on startup
+    manager.load_cameras_from_db()
+    yield
+    # Shutdown
+    print("DEBUG: Server shutdown")
+    manager.shutdown()
+
+app = FastAPI(lifespan=lifespan)
 
 # Enable CORS for React Frontend
 app.add_middleware(
@@ -25,13 +43,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Global State
-manager = CameraManager()
-# Initialize DB Tables once
-manager.db.create_tables()
-# Load initial cameras from DB on startup
-manager.load_cameras_from_db()
 
 # --- Pydantic Models ---
 class CameraInput(BaseModel):
@@ -250,57 +261,62 @@ def get_cameras(current_user: dict = Depends(get_current_user)):
     role = current_user['role']
     store_id = current_user['store_id']
     
-    # Filter based on role
+    # STRICT RBAC: Admin cannot access cameras
     if role == 'admin':
-        # Admin sees all cameras? Or should filtering be optional?
-        # Requirement: "Access and monitor all Retail Stores"
-        return manager.db.get_cameras(store_id=None)
-    else:
-        # Store User & Employee (view assigned store only)
-        if store_id is None:
-            return [] # Should have a store assigned if not admin
-        return manager.db.get_cameras(store_id=store_id)
+        raise HTTPException(status_code=403, detail="Admins cannot access cameras. Use User Management.")
+
+    # Retail Store Manager (formerly employee/store_user)
+    if store_id is None:
+        return [] # Should have a store assigned
+        
+    return manager.db.get_cameras(store_id=store_id)
 
 @app.post("/cameras")
 def add_camera(cam: CameraInput, current_user: dict = Depends(get_current_user)):
-    # RBAC: Employee cannot add cameras? "Retail Store Users: manage cameras"
-    if current_user['role'] == 'employee':
-        raise HTTPException(status_code=403, detail="Employees cannot manage cameras")
-        
-    target_store_id = cam.store_id
-    
-    # Logic enforcement
-    if current_user['role'] == 'store_user':
-        target_store_id = current_user['store_id'] # Force to own store
-    elif current_user['role'] == 'admin':
-        if target_store_id is None:
-             # Maybe allow admin to create generic cam or require store?
-             # For now let's allow None (global cam?) or enforce.
-             pass
-    
-    features_str = ",".join(cam.features)
-    new_id = manager.add_camera(
-        cam.name, cam.source, cam.type, features_str, target_store_id, 
-        start_time=cam.start_time, end_time=cam.end_time, is_continuous=cam.is_continuous
-    )
-    return {"status": "success", "id": new_id, "message": f"Camera {cam.name} added."}
+    # STRICT RBAC: Admin cannot manage cameras
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot manage cameras")
 
-@app.delete("/cameras/{cam_id}")
-def delete_camera(cam_id: int, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] == 'employee':
-         raise HTTPException(status_code=403, detail="Not authorized")
+    # Retail Store Managers can add cameras to their store
+    target_store_id = current_user['store_id']
+    if not target_store_id:
+         raise HTTPException(status_code=400, detail="User has no store assigned")
+    
+    # Process features
+    features_list = cam.features
+    if features_list is None:
+        features_list = []
+        
+    features_str = ",".join(features_list)
+    
+    if manager.add_camera(name=cam.name, source=cam.source, type=cam.type, features=features_str, store_id=target_store_id, is_continuous=cam.is_continuous, start_time=cam.start_time, end_time=cam.end_time):
+        cams = manager.db.get_cameras(store_id=target_store_id)
+        return cams[-1] if cams else {}
+    raise HTTPException(status_code=500, detail="Failed to add camera")
+
+@app.delete("/cameras/{camera_id}")
+def delete_camera(camera_id: int, current_user: dict = Depends(get_current_user)):
+    # STRICT RBAC: Admin cannot manage cameras
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot manage cameras")
+
+    # Retail Store Managers (employee) CAN delete cameras if they own them
+    # Check ownership below
          
     # Check ownership
-    cam = manager.db.get_camera(cam_id)
+    cam = manager.db.get_camera(camera_id)
     if not cam:
         raise HTTPException(status_code=404, detail="Camera not found")
         
-    if current_user['role'] != 'admin':
-        if cam['store_id'] != current_user['store_id']:
-             raise HTTPException(status_code=403, detail="Not authorized for this camera")
+    if cam['store_id'] != current_user['store_id']:
+         raise HTTPException(status_code=403, detail="Not authorized for this camera")
 
-    manager.delete_camera(cam_id)
-    return {"status": "success", "message": f"Camera {cam_id} deleted."}
+    try:
+        manager.delete_camera(camera_id)
+        return {"status": "success"}
+    except Exception as e:
+        print(f"Error deleting camera: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 # --- Zone Endpoints ---
 @app.get("/cameras/{cam_id}/zones")
@@ -316,13 +332,14 @@ def get_zones(cam_id: int, current_user: dict = Depends(get_current_user)):
 
 @app.post("/cameras/{cam_id}/zones")
 def add_zone(cam_id: int, zone: ZoneInput, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] == 'employee':
-         raise HTTPException(status_code=403, detail="Not authorized")
+    # STRICT RBAC: Admin cannot manage zones
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot manage zones")
 
     cam = manager.db.get_camera(cam_id)
     if not cam: raise HTTPException(status_code=404, detail="Camera not found")
     
-    if current_user['role'] != 'admin' and cam['store_id'] != current_user['store_id']:
+    if cam['store_id'] != current_user['store_id']:
          raise HTTPException(status_code=403, detail="Not authorized")
 
     new_id = manager.db.add_zone(cam_id, zone.name, zone.type, zone.points)
@@ -330,8 +347,9 @@ def add_zone(cam_id: int, zone: ZoneInput, current_user: dict = Depends(get_curr
 
 @app.delete("/zones/{zone_id}")
 def delete_zone(zone_id: int, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] == 'employee':
-         raise HTTPException(status_code=403, detail="Not authorized")
+    # STRICT RBAC: Admin cannot manage zones
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot manage zones")
          
     # Need to check zone -> camera -> store.
     # Simplified: We can't check easily without query. 
@@ -344,15 +362,13 @@ def delete_zone(zone_id: int, current_user: dict = Depends(get_current_user)):
 # --- Control Endpoints ---
 @app.post("/cameras/{cam_id}/start")
 def start_camera(cam_id: int, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] == 'employee': # "Employees Can only access resources" (implies view?)
-        # Let's assume employees can't start/stop streams config, only view?
-        # Requirement: "Retail Store user: manage cameras"
-        pass
+    # STRICT RBAC: Admin cannot control cameras
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot control cameras")
     
-    # Check permission logic same as above
     cam = manager.db.get_camera(cam_id)
     if not cam: raise HTTPException(status_code=404, detail="Camera not found")
-    if current_user['role'] != 'admin' and cam['store_id'] != current_user['store_id']:
+    if cam['store_id'] != current_user['store_id']:
          raise HTTPException(status_code=403, detail="Not authorized")
 
     manager.start_camera(cam_id)
@@ -361,10 +377,13 @@ def start_camera(cam_id: int, current_user: dict = Depends(get_current_user)):
 
 @app.post("/cameras/{cam_id}/stop")
 def stop_camera(cam_id: int, current_user: dict = Depends(get_current_user)):
-    # Check permission
+    # STRICT RBAC: Admin cannot control cameras
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot control cameras")
+
     cam = manager.db.get_camera(cam_id)
     if not cam: raise HTTPException(status_code=404, detail="Camera not found")
-    if current_user['role'] != 'admin' and cam['store_id'] != current_user['store_id']:
+    if cam['store_id'] != current_user['store_id']:
          raise HTTPException(status_code=403, detail="Not authorized")
 
     manager.stop_camera(cam_id)
@@ -373,7 +392,13 @@ def stop_camera(cam_id: int, current_user: dict = Depends(get_current_user)):
 
 @app.get("/stats")
 def get_stats(current_user: dict = Depends(get_current_user)):
-    store_id = current_user['store_id'] if current_user['role'] != 'admin' else None
+    # STRICT RBAC: Admin cannot view stats
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view stats")
+        
+    store_id = current_user['store_id']
+    if not store_id:
+        return {}
     return manager.get_all_stats(store_id=store_id)
 
 @app.get("/cameras/{cam_id}/stats")
@@ -381,9 +406,13 @@ def get_camera_stats(cam_id: int, current_user: dict = Depends(get_current_user)
     if cam_id not in manager.cameras:
         raise HTTPException(status_code=404, detail="Camera not active")
     
+    # STRICT RBAC: Admin cannot view stats
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view stats")
+    
     # Check ownership
     cam_setup = manager.cameras[cam_id]
-    if current_user['role'] != 'admin' and cam_setup.store_id != current_user['store_id']:
+    if cam_setup.store_id != current_user['store_id']:
         raise HTTPException(status_code=403, detail="Not authorized")
         
     with cam_setup.lock:
@@ -391,7 +420,13 @@ def get_camera_stats(cam_id: int, current_user: dict = Depends(get_current_user)
 
 @app.get("/alerts")
 def get_alerts(current_user: dict = Depends(get_current_user)):
-    store_id = current_user['store_id'] if current_user['role'] != 'admin' else None
+    # STRICT RBAC: Admin cannot view alerts
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view alerts")
+
+    store_id = current_user['store_id']
+    if not store_id:
+        return []
     return manager.get_latest_alerts(store_id=store_id)
 
 def generate_frames(cam_id):
@@ -434,6 +469,9 @@ def video_feed(id: int = Query(..., description="Camera ID"), token: str = Query
 
 @app.get("/report/csv")
 def export_csv_report(current_user: dict = Depends(get_current_user)):
+    # STRICT RBAC: Admin cannot view reports
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view reports")
     import io
     import csv
     
@@ -445,7 +483,7 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     
     writer.writerow(["Camera ID", "Name", "Modules Enabled", "Visitors Foot Fall In", "Visitors Foot Fall Out", "Customers at Counter Visits", "Customers Queue Len", "Prohibited Zone Alerts Count"])
     
-    target_store_id = current_user['store_id'] if current_user['role'] != 'admin' else None
+    target_store_id = current_user['store_id']
 
     for cam_id, cam in manager.cameras.items():
         if target_store_id is not None and cam.store_id != target_store_id:

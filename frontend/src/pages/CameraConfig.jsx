@@ -8,18 +8,18 @@ const CameraConfig = () => {
     const [cameras, setCameras] = useState([]);
     const [selectedCamId, setSelectedCamId] = useState(null);
     const [loading, setLoading] = useState(false);
-    const { token } = useAuth(); // Auth Token
+    const { token, user } = useAuth(); // Auth Token & User Info
 
     // Form State
     const [camForm, setCamForm] = useState({ name: '', source: '', type: 'rtsp', features: [], start_time: '', end_time: '', is_continuous: true });
     const [zones, setZones] = useState([]);
 
     const ZONE_TYPES = [
-        { id: 'restricted', label: 'Restricted Area', color: 'red' },
-        { id: 'traffic_line', label: 'Footfall Line (Visitors)', color: 'yellow' },
-        { id: 'cash_zone', label: 'Counter (Customers)', color: 'green' },
-        { id: 'queue_zone', label: 'Queue Area (Customers)', color: 'orange' },
-        { id: 'product_zone', label: 'Product Shelf (Analytics)', color: 'blue' }
+        { id: 'restricted', label: 'Prohibited Zone', color: 'red' },
+        { id: 'traffic_line', label: 'Visitors Foot Fall Line', color: 'yellow' },
+        { id: 'cash_zone', label: 'Customers at Counter Zone', color: 'green' },
+        { id: 'queue_zone', label: 'Queue Area', color: 'orange' },
+        { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' }
     ];
     const [zoneType, setZoneType] = useState('restricted');
 
@@ -162,7 +162,8 @@ const CameraConfig = () => {
                 setSelectedCamId(null);
                 fetchCameras();
             } else {
-                alert("Failed to delete.");
+                const err = await res.json();
+                alert(`Failed to delete: ${err.detail}`);
             }
         } catch (e) {
             console.error(e);
@@ -244,11 +245,19 @@ const CameraConfig = () => {
                 <div className="grid grid-cols-2 gap-6 mb-8">
                     <div>
                         <label className="block text-sm text-gray-400 mb-1">Camera Name</label>
-                        <input className="w-full bg-gray-800 border border-gray-700 rounded p-2" value={camForm.name} onChange={e => setCamForm({ ...camForm, name: e.target.value })} />
+                        <input
+                            className="w-full bg-gray-800 border border-gray-700 rounded p-2"
+                            value={camForm.name}
+                            onChange={e => setCamForm({ ...camForm, name: e.target.value })}
+                        />
                     </div>
                     <div>
                         <label className="block text-sm text-gray-400 mb-1">Source (URL/ID)</label>
-                        <input className="w-full bg-gray-800 border border-gray-700 rounded p-2" value={camForm.source} onChange={e => setCamForm({ ...camForm, source: e.target.value })} />
+                        <input
+                            className="w-full bg-gray-800 border border-gray-700 rounded p-2"
+                            value={camForm.source}
+                            onChange={e => setCamForm({ ...camForm, source: e.target.value })}
+                        />
                     </div>
                     <div>
                         <label className="block text-sm text-gray-400 mb-1">Features</label>
@@ -289,7 +298,7 @@ const CameraConfig = () => {
                                 checked={camForm.is_continuous}
                                 onChange={e => setCamForm({ ...camForm, is_continuous: e.target.checked })}
                             />
-                            <span>Run Camera Continuously</span>
+                            <span>Continuous Recording (24/7)</span>
                         </label>
 
                         {!camForm.is_continuous && (
@@ -319,11 +328,10 @@ const CameraConfig = () => {
                 </div>
 
                 {/* Save Button */}
-                {!selectedCamId && (
-                    <button onClick={handleSaveCamera} className="w-full bg-blue-600 hover:bg-blue-700 py-3 rounded-lg font-bold mb-8">
-                        Save Camera to Enable Zone Editing
-                    </button>
-                )}
+                <button onClick={handleSaveCamera} className="w-full bg-blue-600 hover:bg-blue-700 py-3 rounded-lg font-bold mb-8">
+                    {selectedCamId ? 'Updates Changes' : 'Save Camera'}
+                </button>
+
 
                 {/* Zone Editor */}
                 {selectedCamId && (

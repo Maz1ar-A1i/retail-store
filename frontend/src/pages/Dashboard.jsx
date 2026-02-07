@@ -99,28 +99,28 @@ const Dashboard = () => {
             {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                 <StatCard
-                    title="Total Visitors"
+                    title="Visitors Foot Fall"
                     value={traffic.in}
                     subtitle={`Active in Store: ${Math.max(0, traffic.in - traffic.out)}`}
                     icon={<Users className="text-blue-400" />}
                     color="border-blue-500/20"
                 />
                 <StatCard
-                    title="Queue Length"
+                    title="Customers at Counter"
                     value={sales.queue_length}
                     subtitle={`Avg Wait: ${sales.avg_wait_sec}s`}
                     icon={<Clock className="text-yellow-400" />}
                     color="border-yellow-500/20"
                 />
                 <StatCard
-                    title="Prohibited Zone Status"
-                    value={security.alerts.length > 0 ? "Alert" : "Safe"}
+                    title="Prohibited Zone Monitoring"
+                    value={security.active_breaches > 0 ? "Alert" : "Safe"}
                     subtitle="Monitoring active zones"
-                    icon={<Shield className={security.alerts.length > 0 ? "text-red-500" : "text-emerald-400"} />}
-                    color={security.alerts.length > 0 ? "border-red-500/20" : "border-emerald-500/20"}
+                    icon={<Shield className={security.active_breaches > 0 ? "text-red-500" : "text-emerald-400"} />}
+                    color={security.active_breaches > 0 ? "border-red-500/20" : "border-emerald-500/20"}
                 />
                 <StatCard
-                    title="Staff Issues"
+                    title="Staff Monitoring"
                     value={employee.alerts.length}
                     subtitle="Active violations"
                     icon={<UserX className={employee.alerts.length > 0 ? "text-orange-400" : "text-purple-400"} />}
@@ -131,7 +131,7 @@ const Dashboard = () => {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 {/* Engagement Chart */}
                 <div className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl p-6">
-                    <h3 className="font-semibold mb-6">Product Engagement Heatmap</h3>
+                    <h3 className="font-semibold mb-6">Category Performance Analytics</h3>
                     <div className="h-64">
                         <ResponsiveContainer width="100%" height="100%">
                             <BarChart data={chartData}>

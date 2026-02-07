@@ -171,9 +171,20 @@ const Cameras = () => {
                                         <div className="bg-gray-800 p-3 rounded mb-4">
                                             <div className="text-xs text-gray-500 uppercase">Features Enabled</div>
                                             <div className="flex flex-wrap gap-1 mt-1">
-                                                {expandedCam.features && expandedCam.features.split(',').map(f => (
-                                                    <span key={f} className="px-2 py-1 bg-blue-900 text-blue-200 rounded text-xs border border-blue-800">{f}</span>
-                                                ))}
+                                                {expandedCam.features && expandedCam.features.split(',').map(f => {
+                                                    const labels = {
+                                                        traffic: 'Visitors Foot Fall',
+                                                        sales: 'Customers at Counter',
+                                                        inventory: 'Category Perf.',
+                                                        security: 'Prohibited Zone',
+                                                        employee: 'Staff Monitoring'
+                                                    };
+                                                    return (
+                                                        <span key={f} className="px-2 py-1 bg-blue-900 text-blue-200 rounded text-xs border border-blue-800">
+                                                            {labels[f] || f}
+                                                        </span>
+                                                    );
+                                                })}
                                             </div>
                                         </div>
 

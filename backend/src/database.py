@@ -1,6 +1,7 @@
 import sqlite3
 import datetime
 import pandas as pd
+import time
 
 DB_PATH = "detcount.db"
 
@@ -148,26 +149,36 @@ class DatabaseManager:
         return stores
 
     def delete_store(self, store_id):
-        cursor = self.conn.cursor()
-        # Ensure store exists
-        cursor.execute("SELECT id FROM stores WHERE id = ?", (store_id,))
-        if not cursor.fetchone():
-            return False
-        
-        # Logic: Delete Store -> Delete Users -> Delete Cameras -> Delete Zones
-        # 1. Get associated cameras and delete them
-        cursor.execute("SELECT id FROM cameras WHERE store_id = ?", (store_id,))
-        cams = cursor.fetchall()
-        for c in cams:
-             self.delete_camera(c[0]) # Helper re-use
-             
-        # 2. Delete users (Store Users & Employees)
-        cursor.execute("DELETE FROM users WHERE store_id = ?", (store_id,))
-        
-        # 3. Delete Store
-        cursor.execute("DELETE FROM stores WHERE id = ?", (store_id,))
-        self.conn.commit()
-        return True
+        retries = 5
+        while retries > 0:
+            try:
+                cursor = self.conn.cursor()
+                # Ensure store exists
+                cursor.execute("SELECT id FROM stores WHERE id = ?", (store_id,))
+                if not cursor.fetchone():
+                    return False
+                
+                # Logic: Delete Store -> Delete Users -> Delete Cameras -> Delete Zones
+                # 1. Get associated cameras and delete them
+                cursor.execute("SELECT id FROM cameras WHERE store_id = ?", (store_id,))
+                cams = cursor.fetchall()
+                for c in cams:
+                     self.delete_camera(c[0]) # Helper re-use
+                     
+                # 2. Delete users (Store Users & Employees)
+                cursor.execute("DELETE FROM users WHERE store_id = ?", (store_id,))
+                
+                # 3. Delete Store
+                cursor.execute("DELETE FROM stores WHERE id = ?", (store_id,))
+                self.conn.commit()
+                return True
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e):
+                    time.sleep(0.2)
+                    retries -= 1
+                else:
+                    raise e
+        return False
 
     def get_users(self, role_filter=None, store_id=None):
         cursor = self.conn.cursor()
@@ -240,11 +251,22 @@ class DatabaseManager:
         return None
 
     def delete_camera(self, cam_id):
-        cursor = self.conn.cursor()
-        cursor.execute("DELETE FROM cameras WHERE id = ?", (cam_id,))
-        # Also delete associated zones
-        cursor.execute("DELETE FROM zones WHERE camera_id = ?", (cam_id,))
-        self.conn.commit()
+        retries = 5
+        while retries > 0:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute("DELETE FROM cameras WHERE id = ?", (cam_id,))
+                # Also delete associated zones
+                cursor.execute("DELETE FROM zones WHERE camera_id = ?", (cam_id,))
+                self.conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e):
+                    time.sleep(0.2)
+                    retries -= 1
+                else:
+                    raise e
+        raise Exception("Database locked, failed to delete camera after retries")
     
     def update_camera_status(self, cam_id, is_active):
         cursor = self.conn.cursor()

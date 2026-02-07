@@ -1,29 +1,104 @@
 import { Link, Outlet, useLocation } from 'react-router-dom';
+import { useRef, useEffect } from 'react';
 import { LayoutDashboard, Camera, Settings, Activity, Wrench, LogOut, User, Store, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import alertSound from '../assets/alert.mp3';
 
 const Layout = () => {
     const location = useLocation();
-    const { user, logout } = useAuth();
+    const { user, token, logout } = useAuth();
 
     // Base Navigation
-    const navItems = [
-        { path: '/', label: 'Overview', icon: <LayoutDashboard size={20} /> },
-        { path: '/cameras', label: 'Cameras', icon: <Camera size={20} /> },
-    ];
+    const navItems = [];
 
-    // Role-Based Navigation
+    // STRICT RBAC: Admin vs Retail Store Manager
     if (user?.role === 'admin') {
-        navItems.push({ path: '/admin/stores', label: 'Manage Stores', icon: <Store size={20} /> });
-    } else if (user?.role === 'store_user') {
-        navItems.push({ path: '/store/employees', label: 'Staff Monitoring', icon: <Users size={20} /> });
+        // Admin: Users Only
+        navItems.push({ path: '/admin/stores', label: 'Manage Retail Managers', icon: <Users size={20} /> });
+    } else {
+        // Retail Store Manager (employee/store_user): Full App Access
+        // "Rename any existing 'employee' role to 'retail store manager'" -> Logic handled here
+        navItems.push(
+            { path: '/', label: 'Overview', icon: <LayoutDashboard size={20} /> },
+            { path: '/cameras', label: 'Cameras', icon: <Camera size={20} /> },
+            { path: '/configuration', label: 'Configuration', icon: <Wrench size={20} /> },
+            // { path: '/store/employees', label: 'Staff Monitoring', icon: <Users size={20} /> } // Hidden as per "Manager cannot manage other managers"? Or maybe allowed for their staff?
+            // "Retail Store Manager cannot manage other retail store managers." -> This implies they MIGHT manage simple employees if they existed, but "No third role exists".
+            // So hide Staff Management if it implies managing other Managers.
+        );
+        navItems.push(
+            { path: '/settings', label: 'Settings', icon: <Settings size={20} /> }
+        );
     }
 
-    // Common items at bottom
-    navItems.push(
-        { path: '/configuration', label: 'Configuration', icon: <Wrench size={20} /> },
-        { path: '/settings', label: 'Settings', icon: <Settings size={20} /> }
-    );
+    // --- Global Alert Polling & Sound ---
+    const lastAlertRef = useRef(null);
+    const audioCtxRef = useRef(null);
+
+    const playAlertSound = () => {
+        try {
+            if (!audioCtxRef.current) {
+                audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            const ctx = audioCtxRef.current;
+            if (ctx.state === 'suspended') ctx.resume();
+
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime); // High beep
+            osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 0.3);
+
+            gain.gain.setValueAtTime(0.3, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+
+            osc.start();
+            osc.stop(ctx.currentTime + 0.3);
+        } catch (e) {
+            console.error("Audio play failed", e);
+        }
+    };
+
+    useEffect(() => {
+        const checkForAlerts = async () => {
+            if (!token) return;
+            try {
+                // Fetch latest alerts
+                const res = await fetch(`http://localhost:8000/alerts`, {
+                    headers: { Authorization: `Bearer ${token}` } // Assuming user object has token or we get it from useAuth
+                });
+                if (res.ok) {
+                    const alerts = await res.json();
+                    if (alerts.length > 0) {
+                        const topAlert = alerts[0];
+                        // Create a unique signature for the alert
+                        const alertSig = `${topAlert.time}-${topAlert.cam_name}-${topAlert.msg}`;
+
+                        // If we haven't seen this alert, play sound
+                        if (lastAlertRef.current !== alertSig) {
+                            // Only play if it's relatively recent (e.g. within last minute) to avoid old alerts triggering sound on refresh
+                            // But keeping it simple: just diff against last seen
+
+                            // Check if it is a security alert (Keyword "ALERT" or "Restricted" or "Prohibited" or "Person detected")
+                            if (topAlert.msg.includes("ALERT") || topAlert.msg.includes("Prohibited")) {
+                                playAlertSound();
+                            }
+                            lastAlertRef.current = alertSig;
+                        }
+                    }
+                }
+            } catch (e) {
+                // silently fail
+            }
+        };
+
+        const interval = setInterval(checkForAlerts, 2000); // Poll every 2s
+        return () => clearInterval(interval);
+    }, [token]);
 
     return (
         <div className="flex min-h-screen bg-gray-950 text-white">
@@ -64,7 +139,9 @@ const Layout = () => {
                             <User size={16} />
                             <div>
                                 <div className="font-bold text-white">{user.username}</div>
-                                <div className="text-xs text-gray-500 uppercase">{user.role}</div>
+                                <div className="text-xs text-gray-500 uppercase">
+                                    {user.role === 'admin' ? 'Admin' : 'Retail Store Manager'}
+                                </div>
                             </div>
                         </div>
                     )}
