@@ -1,6 +1,7 @@
 import cv2
 import threading
 import time
+import numpy as np
 from src.utils import supervision_stub as sv
 from src.database import DatabaseManager
 import datetime
@@ -51,7 +52,7 @@ class CameraSetup:
         self.db = DatabaseManager() 
         
         self.module_traffic = TrafficMonitor(self.db, self.zones)
-        self.module_sales = SalesMonitor(self.db, self.zones)
+        self.module_sales = SalesMonitor(self.db, self.zones, self.cam_id)
         self.module_inventory = InventoryMonitor(self.db, self.zones)
         self.module_security = SecurityMonitor(self.db, self.zones)
         self.module_employee = EmployeeMonitor(self.db)
@@ -181,7 +182,7 @@ class CameraSetup:
                 results = self.model.track(frame, persist=True, verbose=False, conf=0.3)[0]
                 detections = sv.Detections.from_ultralytics(results)
                 if detections.tracker_id is None:
-                    detections.tracker_id = []
+                    detections.tracker_id = np.empty(0, dtype=int)
 
                 # Phone Detections
                 phone_detections = []

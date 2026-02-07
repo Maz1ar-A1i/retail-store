@@ -72,9 +72,6 @@ class DatabaseManager:
         except sqlite3.OperationalError:
             pass
 
-        except sqlite3.OperationalError:
-            pass
-
         try:
             cursor.execute("ALTER TABLE cameras ADD COLUMN start_time TEXT")
         except sqlite3.OperationalError: pass
@@ -96,12 +93,122 @@ class DatabaseManager:
             )
         """)
         
+        # 3. Analytics Tables
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS counter_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cam_id INTEGER,
+                track_id INTEGER,
+                entry_time DATETIME,
+                exit_time DATETIME,
+                duration_seconds REAL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
         self.conn.commit()
 
     def log_event(self, event_type, value):
         cursor = self.conn.cursor()
         cursor.execute("INSERT INTO events (event_type, value) VALUES (?, ?)", (event_type, str(value)))
         self.conn.commit()
+
+    def log_counter_session(self, cam_id, track_id, entry_time, exit_time, duration):
+        cursor = self.conn.cursor()
+        cursor.execute("""
+            INSERT INTO counter_sessions (cam_id, track_id, entry_time, exit_time, duration_seconds)
+            VALUES (?, ?, ?, ?, ?)
+        """, (cam_id, track_id, entry_time, exit_time, duration))
+        self.conn.commit()
+
+    def get_counter_sessions(self, store_id=None, limit=100):
+        cursor = self.conn.cursor()
+        query = """
+            SELECT cs.id, c.name, cs.track_id, cs.entry_time, cs.exit_time, cs.duration_seconds
+            FROM counter_sessions cs
+            JOIN cameras c ON cs.cam_id = c.id
+        """
+        params = []
+        if store_id:
+            query += " WHERE c.store_id = ?"
+            params.append(store_id)
+            
+        query += " ORDER BY cs.entry_time DESC LIMIT ?"
+        params.append(limit)
+        
+        cursor.execute(query, tuple(params))
+        rows = cursor.fetchall()
+        
+        return [
+            {
+                "id": r[0],
+                "cam_name": r[1],
+                "track_id": r[2],
+                "entry_time": r[3],
+                "exit_time": r[4],
+                "duration_seconds": r[5]
+            }
+            for r in rows
+        ]
+
+    def get_counter_analytics(self, store_id=None, days=1):
+        """
+        Returns aggregates and graph data for counter sessions.
+        Default: Last 24 hours (days=1).
+        """
+        cursor = self.conn.cursor()
+        
+        # Base filter
+        where_clause = " WHERE cs.entry_time >= datetime('now', '-1 days')" # Default 24h
+        params = []
+        
+        if store_id:
+            where_clause += " AND c.store_id = ?"
+            params.append(store_id)
+
+        # 1. Aggregates
+        agg_query = f"""
+            SELECT 
+                COUNT(*) as total_customers,
+                AVG(cs.duration_seconds) as avg_wait,
+                MIN(cs.duration_seconds) as min_wait,
+                MAX(cs.duration_seconds) as max_wait
+            FROM counter_sessions cs
+            JOIN cameras c ON cs.cam_id = c.id
+            {where_clause}
+        """
+        cursor.execute(agg_query, tuple(params))
+        agg_row = cursor.fetchone()
+        
+        aggregates = {
+            "total_customers": agg_row[0] or 0,
+            "avg_wait": round(agg_row[1] or 0, 1),
+            "min_wait": round(agg_row[2] or 0, 1),
+            "max_wait": round(agg_row[3] or 0, 1)
+        }
+        
+        # 2. Graph Data (Hourly)
+        # SQLite string formatting for hour grouping
+        graph_query = f"""
+            SELECT 
+                strftime('%H:00', cs.entry_time) as hour_bucket,
+                COUNT(*) as count,
+                AVG(cs.duration_seconds) as avg_wait
+            FROM counter_sessions cs
+            JOIN cameras c ON cs.cam_id = c.id
+            {where_clause}
+            GROUP BY hour_bucket
+            ORDER BY hour_bucket ASC
+        """
+        cursor.execute(graph_query, tuple(params))
+        rows = cursor.fetchall()
+        
+        graph = [
+            {"time": r[0], "customers": r[1], "avg_wait": round(r[2], 1)}
+            for r in rows
+        ]
+        
+        return {"aggregates": aggregates, "graph": graph}
 
     # --- User & Store CRUD ---
     def get_user_by_username(self, username):

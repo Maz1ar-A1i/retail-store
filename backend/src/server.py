@@ -429,6 +429,19 @@ def get_alerts(current_user: dict = Depends(get_current_user)):
         return []
     return manager.get_latest_alerts(store_id=store_id)
 
+@app.get("/analytics/counter")
+def get_counter_analytics(current_user: dict = Depends(get_current_user)):
+    # STRICT RBAC: Admin cannot view stats
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view analytics")
+        
+    store_id = current_user['store_id']
+    if not store_id:
+        return {"aggregates": {}, "graph": []}
+        
+    # Default to last 24h
+    return manager.db.get_counter_analytics(store_id=store_id)
+
 def generate_frames(cam_id):
     while True:
         frame = manager.get_frame(cam_id)
@@ -507,6 +520,13 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     all_alerts = manager.get_latest_alerts(target_store_id)
     for a in all_alerts:
         writer.writerow([a['time'], a.get('cam_name', 'Unknown'), a['msg']])
+        
+    writer.writerow([])
+    writer.writerow(["Customers at Counter Sessions (Detailed Logs)"])
+    writer.writerow(["Camera Name", "Track ID", "Entry Time", "Exit Time", "Duration (s)"])
+    sessions = manager.db.get_counter_sessions(target_store_id, limit=200)
+    for s in sessions:
+        writer.writerow([s['cam_name'], s['track_id'], s['entry_time'], s['exit_time'], s['duration_seconds']])
         
     output.seek(0)
     

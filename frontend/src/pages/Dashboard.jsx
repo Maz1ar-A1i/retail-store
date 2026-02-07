@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { Users, Clock, Shield, UserX, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -22,6 +22,7 @@ const StatCard = ({ title, value, subtitle, icon, color }) => (
 
 const Dashboard = () => {
     const [stats, setStats] = useState(null);
+    const [counterStats, setCounterStats] = useState(null);
     const [alerts, setAlerts] = useState([]);
     const [loading, setLoading] = useState(true);
     const { token } = useAuth();
@@ -36,6 +37,10 @@ const Dashboard = () => {
 
                 if (statsRes.ok) setStats(await statsRes.json());
                 if (alertsRes.ok) setAlerts(await alertsRes.json());
+
+                const counterRes = await fetch(`${API_Base}/analytics/counter`, { headers });
+                if (counterRes.ok) setCounterStats(await counterRes.json());
+
                 setLoading(false);
             } catch (e) {
                 console.error("Failed to fetch dashboard data", e);
@@ -126,6 +131,50 @@ const Dashboard = () => {
                     icon={<UserX className={employee.alerts.length > 0 ? "text-orange-400" : "text-purple-400"} />}
                     color={employee.alerts.length > 0 ? "border-orange-500/20" : "border-purple-500/20"}
                 />
+            </div>
+
+            {/* COUNTER PERFORMANCE SECTION */}
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                {/* Metrics */}
+                <div className="lg:col-span-1 space-y-4">
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Avg Wait Time</p>
+                        <p className="text-2xl font-mono text-white">{counterStats?.aggregates?.avg_wait || 0}s</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Max Wait Time</p>
+                        <p className="text-2xl font-mono text-red-400">{counterStats?.aggregates?.max_wait || 0}s</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Min Wait Time</p>
+                        <p className="text-2xl font-mono text-green-400">{counterStats?.aggregates?.min_wait || 0}s</p>
+                    </div>
+                </div>
+
+                {/* Chart */}
+                <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-6">
+                    <h3 className="font-semibold mb-6 flex items-center gap-2">
+                        <Clock size={18} className="text-yellow-500" />
+                        Counter Analytics (Last 24h)
+                    </h3>
+                    <div className="h-64">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={counterStats?.graph || []}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                                <XAxis dataKey="time" stroke="#9CA3AF" />
+                                <YAxis yAxisId="left" stroke="#F59E0B" label={{ value: 'Avg Wait (s)', angle: -90, position: 'insideLeft', fill: '#F59E0B' }} />
+                                <YAxis yAxisId="right" orientation="right" stroke="#3B82F6" label={{ value: 'Customers', angle: 90, position: 'insideRight', fill: '#3B82F6' }} />
+                                <Tooltip
+                                    contentStyle={{ backgroundColor: '#111827', borderColor: '#374151' }}
+                                    itemStyle={{ color: '#E5E7EB' }}
+                                />
+                                <Legend wrapperStyle={{ paddingTop: '10px' }} />
+                                <Bar yAxisId="left" dataKey="avg_wait" name="Avg Wait (s)" fill="#F59E0B" radius={[4, 4, 0, 0]} />
+                                <Bar yAxisId="right" dataKey="customers" name="Customers (Count)" fill="#3B82F6" radius={[4, 4, 0, 0]} />
+                            </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
