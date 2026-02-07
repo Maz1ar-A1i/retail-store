@@ -45,13 +45,18 @@ class Detections:
 
     def __getitem__(self, idx):
         # Support boolean indexing
-        if isinstance(idx, (list, np.ndarray)) and len(idx) > 0 and isinstance(idx[0], (bool, np.bool_)):
-             return Detections(
-                self.xyxy[idx],
-                self.confidence[idx],
-                self.class_id[idx],
-                self.tracker_id[idx] if self.tracker_id is not None else None
-            )
+        if isinstance(idx, (list, np.ndarray)):
+            if len(idx) == 0:
+                # Empty mask -> Empty result
+                return Detections(np.empty((0, 4)), np.array([]), np.array([]), np.empty(0, dtype=int) if self.tracker_id is not None else None)
+            
+            if isinstance(idx[0], (bool, np.bool_)):
+                 return Detections(
+                    self.xyxy[idx],
+                    self.confidence[idx],
+                    self.class_id[idx],
+                    self.tracker_id[idx] if self.tracker_id is not None else None
+                )
         return None # Not fully implemented for int slicing
 
 class PolygonZone:

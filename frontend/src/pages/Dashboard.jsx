@@ -66,9 +66,23 @@ const Dashboard = () => {
         engagement: v.engagement_score
     }));
 
-    const handleDownloadReport = async () => {
+    const handleDownloadReport = async (type) => {
+        let endpoint = "";
+        let filename = "";
+
+        if (type === 'detcount') {
+            endpoint = "/report/csv";
+            filename = `detcount_report_${new Date().toISOString()}.csv`;
+        } else if (type === 'counter') {
+            endpoint = "/analytics/counter/report";
+            filename = `counter_report_${new Date().toISOString()}.xlsx`;
+        } else if (type === 'inventory') {
+            endpoint = "/analytics/inventory/report";
+            filename = `category_performance_report_${new Date().toISOString()}.xlsx`;
+        }
+
         try {
-            const res = await fetch(`${API_Base}/report/csv`, {
+            const res = await fetch(`${API_Base}${endpoint}`, {
                 headers: { Authorization: `Bearer ${token}` },
             });
             if (res.ok) {
@@ -76,10 +90,12 @@ const Dashboard = () => {
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `detcount_report_${new Date().toISOString()}.csv`;
+                a.download = filename;
                 document.body.appendChild(a);
                 a.click();
                 a.remove();
+            } else {
+                console.error("Download failed:", res.status, res.statusText);
             }
         } catch (e) {
             console.error("Download failed", e);
@@ -93,12 +109,29 @@ const Dashboard = () => {
                     <h2 className="text-3xl font-bold">Dashboard Overview</h2>
                     <p className="text-gray-400">Real-time store analytics and alerts.</p>
                 </div>
-                <button
-                    onClick={handleDownloadReport}
-                    className="flex items-center gap-2 px-4 py-2 bg-green-600 hover:bg-green-700 rounded-lg font-bold transition"
-                >
-                    Download CSV Report
-                </button>
+                <div className="flex gap-3">
+                    <button
+                        onClick={() => handleDownloadReport('detcount')}
+                        className="flex items-center gap-2 px-3 py-2 bg-blue-600 hover:bg-blue-700 rounded-lg text-sm font-bold transition"
+                        title="Download Detection Summary"
+                    >
+                        DetCount Report
+                    </button>
+                    <button
+                        onClick={() => handleDownloadReport('counter')}
+                        className="flex items-center gap-2 px-3 py-2 bg-yellow-600 hover:bg-yellow-700 rounded-lg text-sm font-bold transition"
+                        title="Download Customers at Counter Report (.xlsx)"
+                    >
+                        Counter Report
+                    </button>
+                    <button
+                        onClick={() => handleDownloadReport('inventory')}
+                        className="flex items-center gap-2 px-3 py-2 bg-green-600 hover:bg-green-700 rounded-lg text-sm font-bold transition"
+                        title="Download Category Performance Report (.xlsx)"
+                    >
+                        Category Report
+                    </button>
+                </div>
             </header>
 
             {/* Stats Grid */}

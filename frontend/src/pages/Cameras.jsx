@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Plus, Trash2, Video, VideoOff, RefreshCw, Maximize2, X } from 'lucide-react';
+import { Plus, Trash2, Video, VideoOff, RefreshCw, Maximize2, X, Download } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 const API_Base = "http://localhost:8000";
@@ -30,6 +30,11 @@ const LiveStatsPanel = ({ camId, features }) => {
         fetchStats();
         return () => { isMounted = false; clearInterval(interval); };
     }, [camId, token]);
+
+    const handleDownloadReport = () => {
+        const url = `${API_Base}/cameras/${camId}/reports/category_performance?token=${token}`;
+        window.open(url, '_blank');
+    };
 
     if (loading || !stats) return <div className="text-gray-500 text-sm animate-pulse">Loading Live Data...</div>;
 
@@ -70,6 +75,45 @@ const LiveStatsPanel = ({ camId, features }) => {
                                     {st.is_sleeping && <span className="px-1 bg-orange-500/80 text-white rounded text-[9px]">SLEEP</span>}
                                     {!st.is_active && !st.is_sleeping && !st.is_using_mobile && <span className="px-1 bg-gray-600 text-gray-300 rounded text-[9px]">IDLE</span>}
                                     {st.is_active && <span className="px-1 bg-green-500/80 text-white rounded text-[9px]">ACTIVE</span>}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {features.includes('inventory') && stats.inventory && (
+                <div className="bg-gray-800 p-3 rounded border border-green-900/30">
+                    <div className="flex justify-between items-center mb-2">
+                        <h4 className="text-green-400 text-xs font-bold uppercase">Category Performance</h4>
+                        <button
+                            onClick={handleDownloadReport}
+                            className="p-1 hover:bg-gray-700 rounded text-green-400 hover:text-white transition"
+                            title="Download CSV Report"
+                        >
+                            <Download size={14} />
+                        </button>
+                    </div>
+                    <div className="space-y-3">
+                        {Object.keys(stats.inventory).length === 0 && (
+                            <div className="text-xs text-gray-500 italic">No zones active.</div>
+                        )}
+                        {Object.entries(stats.inventory).map(([zoneName, data]) => (
+                            <div key={zoneName} className="border-b border-gray-700/50 pb-2 last:border-0 last:pb-0">
+                                <div className="text-xs font-semibold text-gray-300 mb-1 truncate">{zoneName}</div>
+                                <div className="flex gap-2">
+                                    <div className="flex-1 bg-gray-700/30 p-1.5 rounded text-center">
+                                        <div className="text-sm font-mono font-bold text-white">{data.current}</div>
+                                        <div className="text-[8px] text-gray-500 uppercase">Live</div>
+                                    </div>
+                                    <div className="flex-1 bg-gray-700/30 p-1.5 rounded text-center">
+                                        <div className="text-sm font-mono font-bold text-white">{data.total_customers || 0}</div>
+                                        <div className="text-[8px] text-gray-500 uppercase">Total</div>
+                                    </div>
+                                    <div className="flex-1 bg-gray-700/30 p-1.5 rounded text-center">
+                                        <div className="text-sm font-mono font-bold text-white">{data.avg_time || 0}s</div>
+                                        <div className="text-[8px] text-gray-500 uppercase">Avg Time</div>
+                                    </div>
                                 </div>
                             </div>
                         ))}

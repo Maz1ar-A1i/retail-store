@@ -494,7 +494,7 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     writer.writerow(["Report Generated", time.strftime("%Y-%m-%d %H:%M:%S")])
     writer.writerow([])
     
-    writer.writerow(["Camera ID", "Name", "Modules Enabled", "Visitors Foot Fall In", "Visitors Foot Fall Out", "Customers at Counter Visits", "Customers Queue Len", "Prohibited Zone Alerts Count"])
+    writer.writerow(["Camera ID", "Name", "Modules Enabled", "Visitors (In)", "Visitors (Out)", "Customers", "Prohibited Zone Alerts Count"])
     
     target_store_id = current_user['store_id']
 
@@ -512,7 +512,16 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
             q_len = stats.get("sales", {}).get("queue_length", 0)
             alert_count = len(cam.alerts)
             
-            writer.writerow([cam_id, cam.name, features, t_in, t_out, s_visits, q_len, alert_count])
+            # Match User Headers: Camera ID, Name, Modules Enabled, Visitors (In), Visitors (Out), Customers, Prohibited Zone Alerts Count
+            writer.writerow([
+                cam_id, 
+                cam.name, 
+                features, 
+                t_in, 
+                t_out, 
+                s_visits, 
+                alert_count
+            ])
             
     writer.writerow([])
     writer.writerow(["Recent Alerts Log"])
@@ -521,19 +530,225 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     for a in all_alerts:
         writer.writerow([a['time'], a.get('cam_name', 'Unknown'), a['msg']])
         
-    writer.writerow([])
-    writer.writerow(["Customers at Counter Sessions (Detailed Logs)"])
-    writer.writerow(["Camera Name", "Track ID", "Entry Time", "Exit Time", "Duration (s)"])
-    sessions = manager.db.get_counter_sessions(target_store_id, limit=200)
-    for s in sessions:
-        writer.writerow([s['cam_name'], s['track_id'], s['entry_time'], s['exit_time'], s['duration_seconds']])
-        
     output.seek(0)
     
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=detcount_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"}
+    )
+
+@app.get("/cameras/{cam_id}/reports/category_performance")
+def export_category_performance_report(cam_id: int, current_user: dict = Depends(get_current_user)):
+    """
+    Exports separate CSV for Category Performance (Inventory)
+    """
+    # Check access
+    cam_setup = manager.cameras.get(cam_id)
+    if not cam_setup:
+        active_ids = list(manager.cameras.keys())
+        raise HTTPException(status_code=404, detail=f"Camera not active or found. Active IDs: {active_ids}")
+        
+    if cam_setup.store_id != current_user['store_id'] and current_user['role'] != 'admin':
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    import io
+    import csv
+
+    # Get stats
+    with cam_setup.lock:
+        inventory_stats = cam_setup.stats.get('inventory', {})
+        
+    output = io.StringIO()
+    writer = csv.writer(output)
+    
+    # Header
+    writer.writerow(["Category Performance Report"])
+    writer.writerow(["Generated At", time.strftime("%Y-%m-%d %H:%M:%S")])
+    writer.writerow(["Camera ID", cam_id])
+    writer.writerow(["Camera Name", cam_setup.name])
+    writer.writerow([])
+    
+    # Data Table
+    headers = ["Zone Name", "Total Customers (Unique)", "Current Occupancy", "Total Time (s)", "Avg Dwell Time (s)"]
+    writer.writerow(headers)
+    
+    if not inventory_stats:
+        writer.writerow(["No data available for this session."])
+    else:
+        for zone_name, data in inventory_stats.items():
+            writer.writerow([
+                zone_name,
+                data.get('total_customers', 0),
+                data.get('current', 0),
+                data.get('total_time', 0),
+                data.get('avg_time', 0)
+            ])
+            
+    output.seek(0)
+    
+    filename = f"category_performance_{cam_id}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@app.get("/analytics/counter/report")
+def export_counter_report(current_user: dict = Depends(get_current_user)):
+    """
+    Exports "Customers at Counter Report" as Excel.
+    Scope: All cameras with 'sales' feature.
+    Structure: Tabs per Zone/Camera.
+    """
+    if current_user['role'] == 'admin':
+        # Admin gets all stores? Or just let them see?
+        # Usually reports are store-specific.
+        # Let's enforce store_id for simplicity or user prompt.
+        pass
+    
+    target_store_id = current_user['store_id']
+    if not target_store_id and current_user['role'] != 'admin':
+         raise HTTPException(status_code=400, detail="No store assigned")
+
+    import pandas as pd
+    import io
+    
+    # 1. Fetch all sessions
+    sessions = manager.db.get_counter_sessions(store_id=target_store_id, limit=10000)
+    
+    if not sessions:
+        # Return empty CSV as fallback? Or empty Excel?
+        df = pd.DataFrame({"Message": ["No data available"]})
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            df.to_excel(writer, sheet_name='Summary', index=False)
+        output.seek(0)
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=counter_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+        )
+
+    # 2. Group by Zone (Camera Name as proxy for unique zone wrapper)
+    # The requirement is "Tabs = Zone Name". 
+    # Since sessions have 'cam_name', we treat Camera as the Zone container for now.
+    # If a camera has multiple sales zones, `get_counter_sessions` doesn't currently distinguish zone inside camera
+    # because `log_counter_session` only logs `cam_id`.
+    # Assumption: 1 Sales Zone per Camera (standard setup).
+    
+    df_all = pd.DataFrame(sessions)
+    # Rename for report: cam_name -> Zone/Camera
+    
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        unique_cams = df_all['cam_name'].unique()
+        
+        for cam_name in unique_cams:
+            # Filter
+            zone_df = df_all[df_all['cam_name'] == cam_name].copy()
+            
+            # Prepare Columns
+            # existing: id, cam_name, track_id, entry_time, exit_time, duration_seconds
+            report_df = zone_df[['cam_name', 'track_id', 'entry_time', 'exit_time', 'duration_seconds']]
+            report_df.columns = ['Camera Name', 'Track ID', 'Entry Time', 'Exit Time', 'Duration (s)']
+            
+            # Write Data
+            sheet_name = str(cam_name)[:30] # Excel sheet limit 31 chars
+            report_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=0)
+            
+            # Summary Stats
+            min_time = zone_df['duration_seconds'].min()
+            max_time = zone_df['duration_seconds'].max()
+            avg_time = zone_df['duration_seconds'].mean()
+            
+            summary_df = pd.DataFrame({
+                "Metric": ["Min Session Time", "Max Session Time", "Avg Session Time"],
+                "Value": [min_time, max_time, avg_time]
+            })
+            
+            # Append Summary at bottom
+            start_row = len(report_df) + 3
+            summary_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=start_row)
+
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=counter_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+    )
+
+@app.get("/analytics/inventory/report")
+def export_inventory_report(current_user: dict = Depends(get_current_user)):
+    """
+    Exports "Category Performance Report" as Excel.
+    Scope: All cameras with 'inventory' feature.
+    Structure: Tabs per Zone.
+    """
+    target_store_id = current_user['store_id']
+    
+    import pandas as pd
+    import io
+
+    output = io.BytesIO()
+    has_data = False
+    
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        # Iterate all cameras
+        for cam_id, cam in manager.cameras.items():
+            if target_store_id and cam.store_id != target_store_id:
+                continue
+            
+            if 'inventory' not in cam.features:
+                continue
+                
+            with cam.lock:
+                inv_stats = cam.stats.get('inventory', {})
+            
+            if not inv_stats:
+                continue
+
+            # Iterate Zones in this camera
+            for zone_name, data in inv_stats.items():
+                has_data = True
+                
+                # Create DataFrame for this zone (Single row as per req, or log? Req says "Zone Performance Analytics")
+                # "Per-Zone Tab Columns": Zone Name, Total, Occupancy, Total Time, Avg Time.
+                # It's a summary table for that zone.
+                
+                row_data = {
+                    "Zone Name": [zone_name],
+                    "Camera Name": [cam.name],
+                    "Total Customers (Unique)": [data.get('total_customers', 0)],
+                    "Current Occupancy": [data.get('current', 0)],
+                    "Total Time (s)": [data.get('total_time', 0)],
+                    "Avg Dwell Time (s)": [data.get('avg_time', 0)]
+                }
+                
+                df = pd.DataFrame(row_data)
+                
+                # Sheet Name: Combined? or strict "Zone Name"?
+                # Req: "Each tab name = Zone Name"
+                # If duplicate zone names exist across cameras, Excel will error.
+                # Safe Strategy: "{Zone}_{CamID}"
+                safe_sheet = f"{zone_name}_{cam_id}"[:30]
+                
+                df.to_excel(writer, sheet_name=safe_sheet, index=False)
+    
+        if not has_data:
+            pd.DataFrame({"Info": ["No Category Performance data active."]}).to_excel(writer, sheet_name="Empty")
+
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
     )
 
 if __name__ == "__main__":
