@@ -24,6 +24,7 @@ const Dashboard = () => {
     const [stats, setStats] = useState(null);
     const [counterStats, setCounterStats] = useState(null);
     const [footfallStats, setFootfallStats] = useState(null);
+    const [conversionStats, setConversionStats] = useState(null);
     const [alerts, setAlerts] = useState([]);
     const [loading, setLoading] = useState(true);
     const { token } = useAuth();
@@ -44,6 +45,9 @@ const Dashboard = () => {
 
                 const footfallRes = await fetch(`${API_Base}/analytics/footfall`, { headers });
                 if (footfallRes.ok) setFootfallStats(await footfallRes.json());
+
+                const conversionRes = await fetch(`${API_Base}/analytics/conversion_rate`, { headers });
+                if (conversionRes.ok) setConversionStats(await conversionRes.json());
 
                 setLoading(false);
             } catch (e) {
@@ -149,13 +153,20 @@ const Dashboard = () => {
             </header>
 
             {/* Stats Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6">
                 <StatCard
                     title="Visitors Foot Fall"
                     value={traffic.in}
                     subtitle={`Active in Store: ${Math.max(0, traffic.in - traffic.out)}`}
                     icon={<Users className="text-blue-400" />}
                     color="border-blue-500/20"
+                />
+                <StatCard
+                    title="Conversion Rate"
+                    value={`${conversionStats?.overall_conversion_rate || 0}%`}
+                    subtitle={`${conversionStats?.total_conversions || 0} / ${conversionStats?.total_entries || 0} visitors`}
+                    icon={<TrendingUp className="text-green-400" />}
+                    color="border-green-500/20"
                 />
                 <StatCard
                     title="Customers at Counter"
@@ -262,6 +273,51 @@ const Dashboard = () => {
                                 <Bar yAxisId="left" dataKey="avg_wait" name="Avg Wait (s)" fill="#F59E0B" radius={[4, 4, 0, 0]} />
                                 <Bar yAxisId="right" dataKey="customers" name="Customers (Count)" fill="#3B82F6" radius={[4, 4, 0, 0]} />
                             </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
+            </div>
+
+            {/* CONVERSION RATE SECTION */}
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                {/* Metrics */}
+                <div className="lg:col-span-1 space-y-4">
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Conversion Rate</p>
+                        <p className="text-2xl font-mono text-green-400">{conversionStats?.overall_conversion_rate || 0}%</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total Entries</p>
+                        <p className="text-2xl font-mono text-blue-400">{conversionStats?.total_entries || 0}</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Conversions</p>
+                        <p className="text-2xl font-mono text-purple-400">{conversionStats?.total_conversions || 0}</p>
+                    </div>
+                </div>
+
+                {/* Chart */}
+                <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-6">
+                    <h3 className="font-semibold mb-6 flex items-center gap-2">
+                        <TrendingUp size={18} className="text-green-500" />
+                        Daily Conversion Rate (Last 7 Days)
+                    </h3>
+                    <div className="h-64">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <LineChart data={conversionStats?.daily_data || []}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                                <XAxis dataKey="date" stroke="#9CA3AF" />
+                                <YAxis yAxisId="left" stroke="#10B981" label={{ value: 'Rate (%)', angle: -90, position: 'insideLeft', fill: '#10B981' }} />
+                                <YAxis yAxisId="right" orientation="right" stroke="#3B82F6" label={{ value: 'Count', angle: 90, position: 'insideRight', fill: '#3B82F6' }} />
+                                <Tooltip
+                                    contentStyle={{ backgroundColor: '#111827', borderColor: '#374151' }}
+                                    itemStyle={{ color: '#E5E7EB' }}
+                                />
+                                <Legend wrapperStyle={{ paddingTop: '10px' }} />
+                                <Line yAxisId="left" type="monotone" dataKey="conversion_rate" name="Conversion Rate (%)" stroke="#10B981" strokeWidth={2} dot={{ r: 4 }} />
+                                <Line yAxisId="right" type="monotone" dataKey="entries" name="Total Entries" stroke="#3B82F6" strokeWidth={2} dot={{ r: 4 }} />
+                                <Line yAxisId="right" type="monotone" dataKey="conversions" name="Conversions" stroke="#A78BFA" strokeWidth={2} dot={{ r: 4 }} />
+                            </LineChart>
                         </ResponsiveContainer>
                     </div>
                 </div>

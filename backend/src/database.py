@@ -612,5 +612,73 @@ class DatabaseManager:
         
         return data
 
+    def get_conversion_rate_analytics(self, store_id=None, days=7):
+        """
+        Calculate conversion rate: (counter customers / footfall IN) * 100
+        Returns daily breakdown for the last N days.
+        Conversion rate shows what percentage of visitors actually went to the counter.
+        """
+        cursor = self.conn.cursor()
+        
+        where_clause = " WHERE DATE(ft.timestamp) >= DATE('now', 'localtime', '-{} days')".format(days)
+        params = []
+        
+        if store_id:
+            where_clause += " AND c.store_id = ?"
+            params.append(store_id)
+        
+        # Get daily footfall IN and counter sessions
+        # We count unique track_ids to avoid double-counting
+        query = f"""
+            SELECT 
+                DATE(ft.timestamp) as date,
+                COUNT(DISTINCT CASE WHEN ft.zone_type = 'in' THEN ft.track_id END) as total_entries,
+                (SELECT COUNT(DISTINCT cs.track_id) 
+                 FROM counter_sessions cs 
+                 JOIN cameras c2 ON cs.cam_id = c2.id
+                 WHERE DATE(cs.entry_time) = DATE(ft.timestamp)
+                 {' AND c2.store_id = ?' if store_id else ''}) as counter_customers
+            FROM footfall_tracking ft
+            JOIN cameras c ON ft.cam_id = c.id
+            {where_clause}
+            GROUP BY DATE(ft.timestamp)
+            ORDER BY date DESC
+        """
+        
+        # Duplicate store_id param if needed for subquery
+        query_params = tuple(params + ([store_id] if store_id else []))
+        
+        cursor.execute(query, query_params)
+        rows = cursor.fetchall()
+        
+        daily_data = []
+        total_entries = 0
+        total_conversions = 0
+        
+        for r in rows:
+            date, entries, conversions = r
+            entries = entries or 0
+            conversions = conversions or 0
+            conversion_rate = (conversions / entries * 100) if entries > 0 else 0
+            
+            daily_data.append({
+                "date": date,
+                "entries": entries,
+                "conversions": conversions,
+                "conversion_rate": round(conversion_rate, 1)
+            })
+            
+            total_entries += entries
+            total_conversions += conversions
+        
+        overall_rate = (total_conversions / total_entries * 100) if total_entries > 0 else 0
+        
+        return {
+            "overall_conversion_rate": round(overall_rate, 1),
+            "total_entries": total_entries,
+            "total_conversions": total_conversions,
+            "daily_data": list(reversed(daily_data))  # Oldest to newest for graph
+        }
+
     def close(self):
         self.conn.close()

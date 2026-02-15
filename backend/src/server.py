@@ -487,6 +487,24 @@ def get_footfall_analytics(current_user: dict = Depends(get_current_user)):
     return {"aggregates": aggregates, "graph": graph}
 
 
+@app.get("/analytics/conversion_rate")
+def get_conversion_rate_analytics(current_user: dict = Depends(get_current_user)):
+    """
+    Returns conversion rate analytics showing what percentage of visitors went to the counter.
+    Formula: (Counter Customers / Total Visitor Entries) * 100%
+    """
+    # STRICT RBAC: Admin cannot view analytics
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view analytics")
+        
+    store_id = current_user['store_id']
+    if not store_id:
+        return {"overall_conversion_rate": 0, "total_entries": 0, "total_conversions": 0, "daily_data": []}
+        
+    # Get conversion rate data for last 7 days
+    return manager.db.get_conversion_rate_analytics(store_id=store_id, days=7)
+
+
 def generate_frames(cam_id):
     while True:
         frame = manager.get_frame(cam_id)
