@@ -35,6 +35,11 @@ class SalesMonitor:
                     )
             except Exception as e:
                 print(f"Sales Monitor: Error parsing zone {z['name']}: {e}")
+        
+        if self.zone_cash:
+            print("[SalesMonitor] Cash Zone Initialized Successfully.")
+        else:
+            print("[SalesMonitor] WARNING: No Cash Zone defined!")
 
         # Dwell time tracking for Queue
         # map: tracker_id -> frame_count
@@ -49,10 +54,21 @@ class SalesMonitor:
         current_time = time.time()
         
         # Filter Detections: Person Only (Class 0)
-        # Note: Detections passed here might be all classes. We should filter.
-        # However, supervision detections usually align with indices.
-        # We'll assume detections are already valid/tracked.
-        
+        # Verify we have detections
+        if detections.class_id is not None:
+             # DEBUG RAW
+             # print(f"[SalesMonitor] Raw Detections: {len(detections)}. Classes: {detections.class_id}")
+             
+             mask = (detections.class_id == 0)
+             detections = detections[mask]
+             
+             # DEBUG FILTERED
+             # if len(detections) > 0:
+             #    print(f"[SalesMonitor] filtered Persons: {len(detections)}")
+        else:
+             # No detections at all or invalid
+             detections = sv.Detections.empty()
+
         # Trigger Zones
         is_in_cash = self.zone_cash.trigger(detections=detections) if self.zone_cash else None
         

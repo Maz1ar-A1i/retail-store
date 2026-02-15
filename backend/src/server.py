@@ -17,13 +17,15 @@ from src.auth import get_current_user, create_access_token, verify_password, get
 
 from contextlib import asynccontextmanager
 
-# Global State
-manager = CameraManager()
+# Global State - initialized during startup
+manager = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
-    print("DEBUG: Server startup")
+    global manager
+    print("DEBUG: Server startup - initializing CameraManager")
+    manager = CameraManager()  # Initialize here, not at module load
     # Initialize DB Tables once
     manager.db.create_tables()
     # Load initial cameras from DB on startup
@@ -343,7 +345,21 @@ def add_zone(cam_id: int, zone: ZoneInput, current_user: dict = Depends(get_curr
          raise HTTPException(status_code=403, detail="Not authorized")
 
     new_id = manager.db.add_zone(cam_id, zone.name, zone.type, zone.points)
-    return {"status": "success", "id": new_id, "message": "Zone added"}
+    
+    # 🔥 FIX: Reload camera to activate zone immediately
+    if cam_id in manager.cameras:
+        print(f"[API] Zone {new_id} created. Reloading camera {cam_id} to activate...")
+        manager.start_camera(cam_id)  # This stops and recreates with fresh zones
+        print(f"[API] Camera {cam_id} reloaded successfully")
+    else:
+        print(f"[API] Zone created but camera {cam_id} not running. Will activate on next start.")
+    
+    return {
+        "status": "success", 
+        "id": new_id, 
+        "message": "Zone created and activated",
+        "camera_reloaded": cam_id in manager.cameras
+    }
 
 @app.delete("/zones/{zone_id}")
 def delete_zone(zone_id: int, current_user: dict = Depends(get_current_user)):
@@ -351,13 +367,22 @@ def delete_zone(zone_id: int, current_user: dict = Depends(get_current_user)):
     if current_user['role'] == 'admin':
         raise HTTPException(status_code=403, detail="Admins cannot manage zones")
          
-    # Need to check zone -> camera -> store.
-    # Simplified: We can't check easily without query. 
-    # Let's trust db.delete_zone to handle existence, but security is weak here without deeper check.
-    # For now, implemented properly requires fetching zone first.
-    # Skipping deep verification for speed, but ideally fetch zone -> camera_id -> check.
+    # Get camera_id before deleting zone (for reload)
+    cursor = manager.db.conn.cursor()
+    cursor.execute("SELECT camera_id FROM zones WHERE id = ?", (zone_id,))
+    result = cursor.fetchone()
+    cam_id = result[0] if result else None
+    
+    # Delete zone from database
     manager.db.delete_zone(zone_id)
-    return {"status": "success", "message": "Zone deleted"}
+    
+    # 🔥 FIX: Reload camera to deactivate zone immediately
+    if cam_id and cam_id in manager.cameras:
+        print(f"[API] Zone {zone_id} deleted. Reloading camera {cam_id}...")
+        manager.start_camera(cam_id)
+        print(f"[API] Camera {cam_id} reloaded successfully")
+    
+    return {"status": "success", "message": "Zone deleted and deactivated"}
 
 # --- Control Endpoints ---
 @app.post("/cameras/{cam_id}/start")
@@ -441,6 +466,26 @@ def get_counter_analytics(current_user: dict = Depends(get_current_user)):
         
     # Default to last 24h
     return manager.db.get_counter_analytics(store_id=store_id)
+
+@app.get("/analytics/footfall")
+def get_footfall_analytics(current_user: dict = Depends(get_current_user)):
+    """
+    Returns visitor foot fall analytics with aggregates and hourly graph data.
+    """
+    # STRICT RBAC: Admin cannot view stats
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view analytics")
+        
+    store_id = current_user['store_id']
+    if not store_id:
+        return {"aggregates": {"total_in": 0, "total_out": 0, "net_visitors": 0}, "graph": []}
+        
+    # Get aggregates and graph data
+    aggregates = manager.db.get_footfall_analytics(store_id=store_id, days=1)
+    graph = manager.db.get_footfall_hourly_data(store_id=store_id, days=1)
+    
+    return {"aggregates": aggregates, "graph": graph}
+
 
 def generate_frames(cam_id):
     while True:
@@ -607,82 +652,194 @@ def export_counter_report(current_user: dict = Depends(get_current_user)):
     Scope: All cameras with 'sales' feature.
     Structure: Tabs per Zone/Camera.
     """
-    if current_user['role'] == 'admin':
-        # Admin gets all stores? Or just let them see?
-        # Usually reports are store-specific.
-        # Let's enforce store_id for simplicity or user prompt.
-        pass
+    print(f"[COUNTER REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
-    target_store_id = current_user['store_id']
-    if not target_store_id and current_user['role'] != 'admin':
-         raise HTTPException(status_code=400, detail="No store assigned")
+    try:
+        # RBAC: Allow store_user and employee roles (not just admin)
+        # Admin should not access reports per RBAC policy
+        if current_user['role'] == 'admin':
+            print(f"[COUNTER REPORT] Admin user attempted to access report - blocked by RBAC")
+            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
+        
+        target_store_id = current_user['store_id']
+        if not target_store_id:
+            print(f"[COUNTER REPORT] User has no store assigned")
+            raise HTTPException(status_code=400, detail="No store assigned to user")
 
-    import pandas as pd
-    import io
+        import pandas as pd
+        import io
+        
+        print(f"[COUNTER REPORT] Fetching sessions for store_id: {target_store_id}")
+        
+        # 1. Fetch all sessions
+        sessions = manager.db.get_counter_sessions(store_id=target_store_id, limit=10000)
+        print(f"[COUNTER REPORT] Fetched {len(sessions)} sessions")
+        
+        if not sessions:
+            # Return empty Excel with informative message
+            print(f"[COUNTER REPORT] No sessions found - returning empty report")
+            df = pd.DataFrame({"Message": ["No customer counter data available for this store."]})
+            output = io.BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                df.to_excel(writer, sheet_name='Info', index=False)
+            output.seek(0)
+            return StreamingResponse(
+                iter([output.getvalue()]),
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f"attachment; filename=counter_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+            )
     
-    # 1. Fetch all sessions
-    sessions = manager.db.get_counter_sessions(store_id=target_store_id, limit=10000)
-    
-    if not sessions:
-        # Return empty CSV as fallback? Or empty Excel?
-        df = pd.DataFrame({"Message": ["No data available"]})
+        # 2. Group by Zone (Camera Name as proxy for unique zone wrapper)
+        # The requirement is "Tabs = Zone Name". 
+        # Since sessions have 'cam_name', we treat Camera as the Zone container for now.
+        # If a camera has multiple sales zones, `get_counter_sessions` doesn't currently distinguish zone inside camera
+        # because `log_counter_session` only logs `cam_id`.
+        # Assumption: 1 Sales Zone per Camera (standard setup).
+        
+        df_all = pd.DataFrame(sessions)
+        print(f"[COUNTER REPORT] DataFrame created with columns: {df_all.columns.tolist()}")
+        
         output = io.BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
-            df.to_excel(writer, sheet_name='Summary', index=False)
+            unique_cams = df_all['cam_name'].unique()
+            print(f"[COUNTER REPORT] Processing {len(unique_cams)} unique cameras: {unique_cams}")
+            
+            for cam_name in unique_cams:
+                print(f"[COUNTER REPORT] Creating sheet for camera: {cam_name}")
+                # Filter
+                zone_df = df_all[df_all['cam_name'] == cam_name].copy()
+                
+                # Prepare Columns
+                # existing: id, cam_name, track_id, entry_time, exit_time, duration_seconds
+                report_df = zone_df[['cam_name', 'track_id', 'entry_time', 'exit_time', 'duration_seconds']]
+                report_df.columns = ['Camera Name', 'Track ID', 'Entry Time', 'Exit Time', 'Duration (s)']
+                
+                # Write Data
+                sheet_name = str(cam_name)[:30] # Excel sheet limit 31 chars
+                report_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=0)
+                
+                # Summary Stats
+                min_time = zone_df['duration_seconds'].min()
+                max_time = zone_df['duration_seconds'].max()
+                avg_time = zone_df['duration_seconds'].mean()
+                
+                print(f"[COUNTER REPORT] Stats for {cam_name}: min={min_time}s, max={max_time}s, avg={avg_time:.1f}s")
+                
+                summary_df = pd.DataFrame({
+                    "Metric": ["Min Session Time", "Max Session Time", "Avg Session Time"],
+                    "Value": [min_time, max_time, avg_time]
+                })
+                
+                # Append Summary at bottom
+                start_row = len(report_df) + 3
+                summary_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=start_row)
+    
         output.seek(0)
+        file_size = len(output.getvalue())
+        print(f"[COUNTER REPORT] Excel file generated successfully. Size: {file_size} bytes")
+        
         return StreamingResponse(
             iter([output.getvalue()]),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f"attachment; filename=counter_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
         )
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
+    except Exception as e:
+        print(f"[COUNTER REPORT] ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to generate counter report: {str(e)}")
 
-    # 2. Group by Zone (Camera Name as proxy for unique zone wrapper)
-    # The requirement is "Tabs = Zone Name". 
-    # Since sessions have 'cam_name', we treat Camera as the Zone container for now.
-    # If a camera has multiple sales zones, `get_counter_sessions` doesn't currently distinguish zone inside camera
-    # because `log_counter_session` only logs `cam_id`.
-    # Assumption: 1 Sales Zone per Camera (standard setup).
+
+@app.get("/analytics/footfall/report")
+def export_footfall_report(current_user: dict = Depends(get_current_user)):
+    """
+    Exports "Visitor Foot Fall Report" as CSV.
+    Includes zone-wise visitor counts (IN/OUT), hourly breakdown, and camera aggregation.
+    """
+    print(f"[FOOTFALL REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
-    df_all = pd.DataFrame(sessions)
-    # Rename for report: cam_name -> Zone/Camera
-    
-    output = io.BytesIO()
-    with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        unique_cams = df_all['cam_name'].unique()
+    try:
+        # RBAC: Admin cannot access reports
+        if current_user['role'] == 'admin':
+            print(f"[FOOTFALL REPORT] Admin user attempted to access report - blocked by RBAC")
+            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
         
-        for cam_name in unique_cams:
-            # Filter
-            zone_df = df_all[df_all['cam_name'] == cam_name].copy()
-            
-            # Prepare Columns
-            # existing: id, cam_name, track_id, entry_time, exit_time, duration_seconds
-            report_df = zone_df[['cam_name', 'track_id', 'entry_time', 'exit_time', 'duration_seconds']]
-            report_df.columns = ['Camera Name', 'Track ID', 'Entry Time', 'Exit Time', 'Duration (s)']
-            
-            # Write Data
-            sheet_name = str(cam_name)[:30] # Excel sheet limit 31 chars
-            report_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=0)
-            
-            # Summary Stats
-            min_time = zone_df['duration_seconds'].min()
-            max_time = zone_df['duration_seconds'].max()
-            avg_time = zone_df['duration_seconds'].mean()
-            
-            summary_df = pd.DataFrame({
-                "Metric": ["Min Session Time", "Max Session Time", "Avg Session Time"],
-                "Value": [min_time, max_time, avg_time]
-            })
-            
-            # Append Summary at bottom
-            start_row = len(report_df) + 3
-            summary_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=start_row)
+        target_store_id = current_user['store_id']
+        if not target_store_id:
+            print(f"[FOOTFALL REPORT] User has no store assigned")
+            raise HTTPException(status_code=400, detail="No store assigned to user")
 
-    output.seek(0)
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=counter_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
-    )
+        import io
+        import csv
+        
+        print(f"[FOOTFALL REPORT] Fetching footfall data for store_id: {target_store_id}")
+        
+        # Fetch footfall report data (last 7 days by default)
+        data = manager.db.get_footfall_report_data(store_id=target_store_id, days=7)
+        print(f"[FOOTFALL REPORT] Fetched {len(data)} records")
+        
+        output = io.StringIO()
+        writer = csv.writer(output)
+        
+        # Header
+        writer.writerow(["Visitor Foot Fall Report"])
+        writer.writerow(["Generated At", time.strftime("%Y-%m-%d %H:%M:%S")])
+        writer.writerow(["Store ID", target_store_id])
+        writer.writerow([])
+        
+        # Data Table
+        headers = ["Camera Name", "Zone Name", "Zone Type", "Hour", "Visitor Count"]
+        writer.writerow(headers)
+        
+        if not data:
+            writer.writerow(["No footfall data available for this store."])
+            print(f"[FOOTFALL REPORT] No data found")
+        else:
+            for record in data:
+                writer.writerow([
+                    record['camera_name'],
+                    record['zone_name'],
+                    record['zone_type'].upper(),
+                    record['hour'],
+                    record['visitor_count']
+                ])
+        
+        # Summary Section
+        if data:
+            writer.writerow([])
+            writer.writerow(["Summary Statistics"])
+            
+            # Calculate totals
+            total_in = sum(r['visitor_count'] for r in data if r['zone_type'] == 'in')
+            total_out = sum(r['visitor_count'] for r in data if r['zone_type'] == 'out')
+            net_visitors = total_in - total_out
+            
+            writer.writerow(["Total IN", total_in])
+            writer.writerow(["Total OUT", total_out])
+            writer.writerow(["Net Visitors", net_visitors])
+            
+            print(f"[FOOTFALL REPORT] Summary: IN={total_in}, OUT={total_out}, NET={net_visitors}")
+        
+        output.seek(0)
+        file_size = len(output.getvalue())
+        print(f"[FOOTFALL REPORT] CSV file generated successfully. Size: {file_size} bytes")
+        
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=footfall_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"}
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[FOOTFALL REPORT] ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to generate footfall report: {str(e)}")
+
 
 @app.get("/analytics/inventory/report")
 def export_inventory_report(current_user: dict = Depends(get_current_user)):
@@ -691,70 +848,113 @@ def export_inventory_report(current_user: dict = Depends(get_current_user)):
     Scope: All cameras with 'inventory' feature.
     Structure: Tabs per Zone.
     """
-    target_store_id = current_user['store_id']
+    print(f"[INVENTORY REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
-    import pandas as pd
-    import io
-
-    output = io.BytesIO()
-    has_data = False
+    try:
+        # RBAC: Allow store_user and employee roles (not just admin)
+        # Admin should not access reports per RBAC policy
+        if current_user['role'] == 'admin':
+            print(f"[INVENTORY REPORT] Admin user attempted to access report - blocked by RBAC")
+            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
+        
+        target_store_id = current_user['store_id']
+        if not target_store_id:
+            print(f"[INVENTORY REPORT] User has no store assigned")
+            raise HTTPException(status_code=400, detail="No store assigned to user")
+        
+        import pandas as pd
+        import io
     
-    with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        # Iterate all cameras
-        for cam_id, cam in manager.cameras.items():
-            if target_store_id and cam.store_id != target_store_id:
-                continue
-            
-            if 'inventory' not in cam.features:
-                continue
+        print(f"[INVENTORY REPORT] Scanning active cameras for store_id: {target_store_id}")
+        print(f"[INVENTORY REPORT] Total active cameras in manager: {len(manager.cameras)}")
+        
+        output = io.BytesIO()
+        has_data = False
+        cameras_with_inventory = 0
+        
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            # Iterate all cameras
+            for cam_id, cam in manager.cameras.items():
+                if target_store_id and cam.store_id != target_store_id:
+                    continue
                 
-            with cam.lock:
-                inv_stats = cam.stats.get('inventory', {})
-            
-            if not inv_stats:
-                continue
-
-            # Iterate Zones in this camera
-            for zone_name, data in inv_stats.items():
-                has_data = True
+                if 'inventory' not in cam.features:
+                    print(f"[INVENTORY REPORT] Camera {cam_id} ({cam.name}) does not have inventory feature")
+                    continue
                 
-                # Create DataFrame for this zone (Single row as per req, or log? Req says "Zone Performance Analytics")
-                # "Per-Zone Tab Columns": Zone Name, Total, Occupancy, Total Time, Avg Time.
-                # It's a summary table for that zone.
+                cameras_with_inventory += 1
+                print(f"[INVENTORY REPORT] Processing camera {cam_id} ({cam.name}) with inventory feature")
+                    
+                with cam.lock:
+                    inv_stats = cam.stats.get('inventory', {})
                 
-                row_data = {
-                    "Zone Name": [zone_name],
-                    "Camera Name": [cam.name],
-                    "Total Customers (Unique)": [data.get('total_customers', 0)],
-                    "Current Occupancy": [data.get('current', 0)],
-                    "Total Time (s)": [data.get('total_time', 0)],
-                    "Avg Dwell Time (s)": [data.get('avg_time', 0)]
-                }
-                
-                df = pd.DataFrame(row_data)
-                
-                # Sheet Name: Combined? or strict "Zone Name"?
-                # Req: "Each tab name = Zone Name"
-                # If duplicate zone names exist across cameras, Excel will error.
-                # Safe Strategy: "{Zone}_{CamID}"
-                safe_sheet = f"{zone_name}_{cam_id}"[:30]
-                
-                df.to_excel(writer, sheet_name=safe_sheet, index=False)
+                if not inv_stats:
+                    print(f"[INVENTORY REPORT] Camera {cam_id} ({cam.name}) has no inventory stats data")
+                    continue
     
-        if not has_data:
-            pd.DataFrame({"Info": ["No Category Performance data active."]}).to_excel(writer, sheet_name="Empty")
+                # Iterate Zones in this camera
+                for zone_name, data in inv_stats.items():
+                    has_data = True
+                    print(f"[INVENTORY REPORT] Adding zone '{zone_name}' from camera {cam.name}")
+                    
+                    # Create DataFrame for this zone (Single row as per req, or log? Req says "Zone Performance Analytics")
+                    # "Per-Zone Tab Columns": Zone Name, Total, Occupancy, Total Time, Avg Time.
+                    # It's a summary table for that zone.
+                    
+                    row_data = {
+                        "Zone Name": [zone_name],
+                        "Camera Name": [cam.name],
+                        "Total Customers (Unique)": [data.get('total_customers', 0)],
+                        "Current Occupancy": [data.get('current', 0)],
+                        "Total Time (s)": [data.get('total_time', 0)],
+                        "Avg Dwell Time (s)": [data.get('avg_time', 0)]
+                    }
+                    
+                    df = pd.DataFrame(row_data)
+                    
+                    # Sheet Name: Combined? or strict "Zone Name"?
+                    # Req: "Each tab name = Zone Name"
+                    # If duplicate zone names exist across cameras, Excel will error.
+                    # Safe Strategy: "{Zone}_{CamID}"
+                    safe_sheet = f"{zone_name}_{cam_id}"[:30]
+                    
+                    df.to_excel(writer, sheet_name=safe_sheet, index=False)
+                    print(f"[INVENTORY REPORT] Created sheet '{safe_sheet}' with data: {row_data}")
+        
+            if not has_data:
+                print(f"[INVENTORY REPORT] No inventory data found. Cameras with inventory feature: {cameras_with_inventory}")
+                # Provide informative message
+                if cameras_with_inventory == 0:
+                    message = "No cameras with 'Category Performance Analytics' feature are currently active."
+                else:
+                    message = "No category performance data available yet. Cameras are active but no zone activity has been recorded."
+                
+                pd.DataFrame({"Info": [message]}).to_excel(writer, sheet_name="Info", index=False)
+    
+        output.seek(0)
+        file_size = len(output.getvalue())
+        print(f"[INVENTORY REPORT] Excel file generated successfully. Size: {file_size} bytes, Has data: {has_data}")
+        
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+        )
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
+    except Exception as e:
+        print(f"[INVENTORY REPORT] ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to generate inventory report: {str(e)}")
 
-    output.seek(0)
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
-    )
 
 if __name__ == "__main__":
     import uvicorn
     # Create Default Admin if None (quick seed)
     db = DatabaseManager()
+    db.create_tables() # Ensure tables exist before checking users
     if not db.get_user_by_username("admin"):
         print("Creating default admin user: admin / admin123")
         hashed = get_password_hash("admin123")

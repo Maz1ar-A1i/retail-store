@@ -93,18 +93,32 @@ class DatabaseManager:
             )
         """)
         
-        # 3. Analytics Tables
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS counter_sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 cam_id INTEGER,
                 track_id INTEGER,
-                entry_time DATETIME,
-                exit_time DATETIME,
+                entry_time TIMESTAMP,
+                exit_time TIMESTAMP,
                 duration_seconds REAL,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                FOREIGN KEY (cam_id) REFERENCES cameras (id)
             )
         """)
+        
+        # 4. Footfall Tracking Table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS footfall_tracking (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cam_id INTEGER,
+                zone_id INTEGER,
+                zone_type TEXT,
+                track_id INTEGER,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (cam_id) REFERENCES cameras (id),
+                FOREIGN KEY (zone_id) REFERENCES zones (id)
+            )
+        """)
+        
         
         self.conn.commit()
 
@@ -428,6 +442,175 @@ class DatabaseManager:
         except Exception:
             # Fallback for empty DB or other errors
             return pd.DataFrame()
+
+    def log_counter_session(self, cam_id, track_id, entry_time, exit_time, duration):
+        cursor = self.conn.cursor()
+        cursor.execute("""
+            INSERT INTO counter_sessions (cam_id, track_id, entry_time, exit_time, duration_seconds)
+            VALUES (?, ?, ?, ?, ?)
+        """, (cam_id, track_id, entry_time, exit_time, duration))
+        self.conn.commit()
+
+    def get_counter_sessions(self, store_id=None, limit=1000):
+        cursor = self.conn.cursor()
+        query = """
+            SELECT s.id, c.name as cam_name, s.track_id, s.entry_time, s.exit_time, s.duration_seconds
+            FROM counter_sessions s
+            JOIN cameras c ON s.cam_id = c.id
+        """
+        params = []
+        if store_id:
+            query += " WHERE c.store_id = ?"
+            params.append(store_id)
+        
+        query += " ORDER BY s.entry_time DESC LIMIT ?"
+        params.append(limit)
+        
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        
+        sessions = []
+        for r in rows:
+            sessions.append({
+                "id": r[0],
+                "cam_name": r[1],
+                "track_id": r[2],
+                "entry_time": r[3],
+                "exit_time": r[4],
+                "duration_seconds": r[5]
+            })
+        return sessions
+
+    # --- Footfall Tracking Methods ---
+    def log_footfall_event(self, cam_id, zone_id, zone_type, track_id):
+        """
+        Log a footfall event when a person crosses a zone.
+        """
+        import datetime
+        cursor = self.conn.cursor()
+        # Use local time instead of UTC
+        local_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        cursor.execute("""
+            INSERT INTO footfall_tracking (cam_id, zone_id, zone_type, track_id, timestamp)
+            VALUES (?, ?, ?, ?, ?)
+        """, (cam_id, zone_id, zone_type, track_id, local_time))
+        self.conn.commit()
+
+    def get_footfall_analytics(self, store_id=None, days=1):
+        """
+        Returns aggregated footfall statistics for dashboard.
+        Default: Last 24 hours (days=1).
+        """
+        cursor = self.conn.cursor()
+        
+        # Base filter - use localtime for accurate 24-hour period
+        where_clause = " WHERE ft.timestamp >= datetime('now', 'localtime', '-{} days')".format(days)
+        params = []
+        
+        if store_id:
+            where_clause += " AND c.store_id = ?"
+            params.append(store_id)
+
+        # Aggregates: Total IN, Total OUT, Net Visitors
+        agg_query = f"""
+            SELECT 
+                SUM(CASE WHEN ft.zone_type = 'in' THEN 1 ELSE 0 END) as total_in,
+                SUM(CASE WHEN ft.zone_type = 'out' THEN 1 ELSE 0 END) as total_out
+            FROM footfall_tracking ft
+            JOIN cameras c ON ft.cam_id = c.id
+            {where_clause}
+        """
+        cursor.execute(agg_query, tuple(params))
+        agg_row = cursor.fetchone()
+        
+        total_in = agg_row[0] or 0
+        total_out = agg_row[1] or 0
+        
+        aggregates = {
+            "total_in": total_in,
+            "total_out": total_out,
+            "net_visitors": total_in - total_out
+        }
+        
+        return aggregates
+
+    def get_footfall_hourly_data(self, store_id=None, days=1):
+        """
+        Returns hourly footfall data for graph visualization.
+        """
+        cursor = self.conn.cursor()
+        
+        where_clause = " WHERE ft.timestamp >= datetime('now', 'localtime', '-{} days')".format(days)
+        params = []
+        
+        if store_id:
+            where_clause += " AND c.store_id = ?"
+            params.append(store_id)
+
+        # Hourly breakdown - timestamps are already in local time
+        graph_query = f"""
+            SELECT 
+                strftime('%H:00', ft.timestamp) as hour_bucket,
+                SUM(CASE WHEN ft.zone_type = 'in' THEN 1 ELSE 0 END) as count_in,
+                SUM(CASE WHEN ft.zone_type = 'out' THEN 1 ELSE 0 END) as count_out
+            FROM footfall_tracking ft
+            JOIN cameras c ON ft.cam_id = c.id
+            {where_clause}
+            GROUP BY hour_bucket
+            ORDER BY hour_bucket ASC
+        """
+        cursor.execute(graph_query, tuple(params))
+        rows = cursor.fetchall()
+        
+        graph = [
+            {"time": r[0], "in": r[1], "out": r[2]}
+            for r in rows
+        ]
+        
+        return graph
+
+    def get_footfall_report_data(self, store_id=None, days=7):
+        """
+        Returns detailed footfall data for CSV export.
+        """
+        cursor = self.conn.cursor()
+        
+        where_clause = " WHERE ft.timestamp >= datetime('now', '-{} days')".format(days)
+        params = []
+        
+        if store_id:
+            where_clause += " AND c.store_id = ?"
+            params.append(store_id)
+
+        query = f"""
+            SELECT 
+                c.name as camera_name,
+                z.name as zone_name,
+                ft.zone_type,
+                strftime('%Y-%m-%d %H:00:00', ft.timestamp) as hour,
+                COUNT(*) as visitor_count
+            FROM footfall_tracking ft
+            JOIN cameras c ON ft.cam_id = c.id
+            JOIN zones z ON ft.zone_id = z.id
+            {where_clause}
+            GROUP BY c.name, z.name, ft.zone_type, hour
+            ORDER BY hour DESC, c.name, z.name
+        """
+        cursor.execute(query, tuple(params))
+        rows = cursor.fetchall()
+        
+        data = [
+            {
+                "camera_name": r[0],
+                "zone_name": r[1],
+                "zone_type": r[2],
+                "hour": r[3],
+                "visitor_count": r[4]
+            }
+            for r in rows
+        ]
+        
+        return data
 
     def close(self):
         self.conn.close()

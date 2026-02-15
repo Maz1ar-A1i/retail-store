@@ -46,9 +46,10 @@ class WebcamVideoStream:
             with self.lock:
                 self.grabbed = grabbed
                 if grabbed and frame is not None:
-                    # Optional: Resize here if needed, or keep raw
-                    # self.frame = cv2.resize(frame, (1080, 720))
-                    self.frame = frame
+                    # CRITICAL FIX: Resize to standard 1280x720 to match frontend canvas
+                    # This ensures coordinate consistency between frontend and backend
+                    # Camera native resolution (e.g., 640x480) would cause coordinate mismatch
+                    self.frame = cv2.resize(frame, (1280, 720))
                 else:
                     # Simple retry logic
                     if not self.stopped:

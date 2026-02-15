@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { Users, Clock, Shield, UserX, AlertTriangle } from 'lucide-react';
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { Users, Clock, Shield, UserX, AlertTriangle, TrendingUp } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 const API_Base = "http://localhost:8000";
@@ -23,6 +23,7 @@ const StatCard = ({ title, value, subtitle, icon, color }) => (
 const Dashboard = () => {
     const [stats, setStats] = useState(null);
     const [counterStats, setCounterStats] = useState(null);
+    const [footfallStats, setFootfallStats] = useState(null);
     const [alerts, setAlerts] = useState([]);
     const [loading, setLoading] = useState(true);
     const { token } = useAuth();
@@ -40,6 +41,9 @@ const Dashboard = () => {
 
                 const counterRes = await fetch(`${API_Base}/analytics/counter`, { headers });
                 if (counterRes.ok) setCounterStats(await counterRes.json());
+
+                const footfallRes = await fetch(`${API_Base}/analytics/footfall`, { headers });
+                if (footfallRes.ok) setFootfallStats(await footfallRes.json());
 
                 setLoading(false);
             } catch (e) {
@@ -79,6 +83,9 @@ const Dashboard = () => {
         } else if (type === 'inventory') {
             endpoint = "/analytics/inventory/report";
             filename = `category_performance_report_${new Date().toISOString()}.xlsx`;
+        } else if (type === 'footfall') {
+            endpoint = "/analytics/footfall/report";
+            filename = `footfall_report_${new Date().toISOString()}.csv`;
         }
 
         try {
@@ -131,6 +138,13 @@ const Dashboard = () => {
                     >
                         Category Report
                     </button>
+                    <button
+                        onClick={() => handleDownloadReport('footfall')}
+                        className="flex items-center gap-2 px-3 py-2 bg-purple-600 hover:bg-purple-700 rounded-lg text-sm font-bold transition"
+                        title="Download Visitor Foot Fall Report (.csv)"
+                    >
+                        Footfall Report
+                    </button>
                 </div>
             </header>
 
@@ -164,6 +178,49 @@ const Dashboard = () => {
                     icon={<UserX className={employee.alerts.length > 0 ? "text-orange-400" : "text-purple-400"} />}
                     color={employee.alerts.length > 0 ? "border-orange-500/20" : "border-purple-500/20"}
                 />
+            </div>
+
+            {/* VISITOR FOOT FALL SECTION */}
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                {/* Metrics */}
+                <div className="lg:col-span-1 space-y-4">
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total IN</p>
+                        <p className="text-2xl font-mono text-green-400">{footfallStats?.aggregates?.total_in || 0}</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total OUT</p>
+                        <p className="text-2xl font-mono text-red-400">{footfallStats?.aggregates?.total_out || 0}</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Net Visitors</p>
+                        <p className="text-2xl font-mono text-blue-400">{footfallStats?.aggregates?.net_visitors || 0}</p>
+                    </div>
+                </div>
+
+                {/* Chart */}
+                <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-6">
+                    <h3 className="font-semibold mb-6 flex items-center gap-2">
+                        <TrendingUp size={18} className="text-purple-500" />
+                        Visitor Trends (Last 24h)
+                    </h3>
+                    <div className="h-64">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <LineChart data={footfallStats?.graph || []}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                                <XAxis dataKey="time" stroke="#9CA3AF" />
+                                <YAxis stroke="#9CA3AF" label={{ value: 'Visitors', angle: -90, position: 'insideLeft', fill: '#9CA3AF' }} />
+                                <Tooltip
+                                    contentStyle={{ backgroundColor: '#111827', borderColor: '#374151' }}
+                                    itemStyle={{ color: '#E5E7EB' }}
+                                />
+                                <Legend wrapperStyle={{ paddingTop: '10px' }} />
+                                <Line type="monotone" dataKey="in" name="IN" stroke="#10B981" strokeWidth={2} dot={{ r: 4 }} />
+                                <Line type="monotone" dataKey="out" name="OUT" stroke="#EF4444" strokeWidth={2} dot={{ r: 4 }} />
+                            </LineChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
             </div>
 
             {/* COUNTER PERFORMANCE SECTION */}

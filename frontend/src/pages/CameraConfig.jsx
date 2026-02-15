@@ -16,7 +16,9 @@ const CameraConfig = () => {
 
     const ZONE_TYPES = [
         { id: 'restricted', label: 'Prohibited Zone', color: 'red' },
-        { id: 'traffic_line', label: 'Visitors Foot Fall Line', color: 'yellow' },
+        { id: 'traffic_line', label: 'Visitors Foot Fall Line (Legacy)', color: 'yellow' },
+        { id: 'traffic_zone_in', label: 'Visitors Foot Fall - IN Zone', color: 'green' },
+        { id: 'traffic_zone_out', label: 'Visitors Foot Fall - OUT Zone', color: 'red' },
         { id: 'cash_zone', label: 'Customers at Counter Zone', color: 'green' },
         { id: 'queue_zone', label: 'Queue Area', color: 'orange' },
         { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' }
@@ -114,15 +116,18 @@ const CameraConfig = () => {
 
     const handleAddZone = async () => {
         if (!selectedCamId) return alert("Save camera first.");
-        if (currentPoints.length < 3) return alert("Draw a polygon first (min 3 points).");
 
-        const zoneName = prompt("Enter Zone Name (e.g., Restricted Area):");
-        if (!zoneName) return;
-
-        // Validation for Line
+        // Validation: Line zones need exactly 2 points, polygon zones need 3+
         if (zoneType === 'traffic_line' && currentPoints.length !== 2) {
             return alert("Footfall Line must have exactly 2 points (Start -> End).");
         }
+
+        if (zoneType !== 'traffic_line' && currentPoints.length < 3) {
+            return alert("Polygon zones require at least 3 points.");
+        }
+
+        const zoneName = prompt("Enter Zone Name (e.g., Entry Zone, Exit Zone):");
+        if (!zoneName) return;
 
         const newZone = {
             name: zoneName,
@@ -174,15 +179,24 @@ const CameraConfig = () => {
     // --- Canvas Handling ---
     const handleCanvasClick = (e) => {
         if (!isDrawing) return;
-        const rect = canvasRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
+        const canvas = canvasRef.current;
+        const rect = canvas.getBoundingClientRect();
+        
+        // Get click position relative to the displayed canvas
+        const displayX = e.clientX - rect.left;
+        const displayY = e.clientY - rect.top;
 
-        // Scale to actual frame size (assuming 1280x720 internal, but displayed smaller)
-        const scaleX = 1280 / rect.width;
-        const scaleY = 720 / rect.height;
+        // Scale from display size to canvas internal size (1280x720)
+        // Canvas internal size is set via width/height attributes (1280x720)
+        // Display size is determined by CSS (aspect-video class)
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
 
-        setCurrentPoints([...currentPoints, [Math.round(x * scaleX), Math.round(y * scaleY)]]);
+        // Convert display coordinates to canvas coordinates
+        const canvasX = Math.round(displayX * scaleX);
+        const canvasY = Math.round(displayY * scaleY);
+
+        setCurrentPoints([...currentPoints, [canvasX, canvasY]]);
     };
 
     // Helper to extract color from Zone Type object or fallback
@@ -360,7 +374,11 @@ const CameraConfig = () => {
                                     ))}
                                 </select>
                                 <span className="text-xs text-gray-400">
-                                    {zoneType === 'traffic_line' ? 'Click 2 points (Start -> End)' : 'Click 3+ points for polygon'}
+                                    {zoneType === 'traffic_line'
+                                        ? 'Click 2 points (Start -> End)'
+                                        : zoneType === 'traffic_zone_in' || zoneType === 'traffic_zone_out'
+                                            ? 'Click 3+ points to draw entry/exit polygon'
+                                            : 'Click 3+ points for polygon'}
                                 </span>
                             </div>
                         )}

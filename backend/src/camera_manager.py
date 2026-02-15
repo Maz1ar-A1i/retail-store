@@ -8,10 +8,8 @@ import datetime
 from src import config
 from src.video_stream import WebcamVideoStream
 
-try:
-    from ultralytics import YOLO
-except Exception as e:
-    print(f"Failed to import YOLO: {e}")
+# YOLO will be imported lazily when CameraManager is initialized
+YOLO = None
 
 # Modules
 from src.modules.traffic import TrafficMonitor
@@ -28,7 +26,7 @@ class CameraSetup:
     - Analytics Thread (process_loop): Processes frames as fast as possible (or capped).
     - Display/API: Gets latest frame + latest stats immediately (non-blocking).
     """
-    def __init__(self, cam_id, name, source, model, features="", zones=[], store_id=None):
+    def __init__(self, cam_id, name, source, model, features="", zones=[], store_id=None, db_manager=None):
         self.cam_id = cam_id
         self.name = name
         self.source = source # kept as string/int from DB
@@ -48,10 +46,10 @@ class CameraSetup:
         self.stats = {}
         self.alerts = []
         
-        # Initialize Analytics Modules
-        self.db = DatabaseManager() 
+        # Use shared DatabaseManager to avoid locking issues
+        self.db = db_manager if db_manager else DatabaseManager()
         
-        self.module_traffic = TrafficMonitor(self.db, self.zones)
+        self.module_traffic = TrafficMonitor(self.db, self.zones, self.cam_id, model=self.model)
         self.module_sales = SalesMonitor(self.db, self.zones, self.cam_id)
         self.module_inventory = InventoryMonitor(self.db, self.zones)
         self.module_security = SecurityMonitor(self.db, self.zones)
@@ -84,85 +82,21 @@ class CameraSetup:
         """
         # 1. Get latest raw frame
         if not self.stream: return None
+        
+        # Priority: Return Annotated Frame if available (Visibility)
+        with self.lock:
+             if hasattr(self, 'annotated_frame') and self.annotated_frame is not None:
+                 return self.annotated_frame
+                 
+        # Fallback: Raw frame
         ret, frame = self.stream.read()
         if not ret or frame is None: return None
-        
-        # 2. Get latest annotations (thread-safe copy)
-        # We don't want to block video for analytics, so we use whatever is available.
-        with self.lock:
-             # If we wanted to draw here, we would need to store detection results, not just annotated frame.
-             # Current architecture stored 'annotated_frame' in self.frame.
-             # To decouple, we should ideally store 'detections' and draw here, OR store 'annotated_frame'.
-             # Storing 'annotated_frame' causes lag if we just return that.
-             # Solution:
-             # A. Store raw frame (high fps)
-             # B. Store latest 'overlay' (transparent mask?) -> Expensive to combine?
-             # C. Just return raw frame for now to prove lag fix, or...
-             # D. (Best) Store 'detections' and redraw? -> Expensive for CPU to redraw every frame?
-             
-             # Compromise:
-             # The existing modules 'annotate' method draws on the frame.
-             # If we want smooth video, we must display the RAW frame, potentially with "stale" boxes.
-             # But 'module.annotate' modifies the frame in place or returns new.
-             
-             # Let's try:
-             # API requests video -> process_loop updates `self.annotated_frame` at 10fps.
-             # If we show `self.annotated_frame`, video is 10fps.
-             # We want to show `self.stream.read()` (30fps) + overlay.
-             
-             # For simplicity in this iteration:
-             # We will just return the raw frame if analytics is too slow, 
-             # OR we accept that the "Live View" for analytics might lag, but the "Processing" shouldn't block.
-             # Actually, the user complaint is "lags".
-             
-             # Let's return the latest RAW frame, and relying on `process_loop` to update stats.
-             # If the user wants to see bounding boxes, they accept the lag?
-             # OR: We keep `self.frame` as the annotated one.
-             
-             # Issue: The `process_loop` was consuming the stream reading.
-             # Now `WebcamVideoStream` reads continuously in background.
-             # If `process_loop` is slow, it just skips frames.
-             # `get_display_frame` can return the `annotated_frame` (laggy) or `raw_frame` (smooth).
-             # Let's return `annotated_frame` but ensure `process_loop` doesn't block `stream.read()`.
-             
-             # In the old code: `grabbed, frame = self.stream.read()` was inside the loop.
-             # If the loop took 200ms, we only read 1 frame every 200ms.
-             # Now stream reads 30fps.
-             # `process_loop` grabs a frame, takes 200ms.
-             # Meanwhile, `get_display_frame` can grab a NEW frame from stream.
-             # If we return that new frame, it has NO boxes.
-             # Only the frame passed through `process_loop` has boxes.
-             
-             # Hybrid approach:
-             # Return raw frame (smooth) mostly.
-             # If users STRICTLY need boxes, we might need a client-side overlay or faster backend.
-             # For this fix: I will prioritize smooth video. I'll pass the `annotated_frame` if available,
-             # causing visual "jump" to old frame? No, that's bad.
-             
-             # Correct approach involves drawing "last known detections" on "current frame".
-             # But modules verify logic inside `annotate`.
-             # I will stick to: `process_loop` updates `self.frame` with annotated.
-             # BUT `get_display_frame` will return `self.frame` (annotated).
-             # The critical fix is that `WebcamVideoStream` is now threading properly (it was already?)
-             # Wait, `WebcamVideoStream` WAS threaded.
-             # The issue is `generate_frames` in `server.py` calls `manager.get_frame(cam_id)`.
-             # `manager.get_frame` returned `self.cameras[id].frame`.
-             # `self.cameras[id].frame` was ONLY updated at the speed of `process_loop`.
-             # So if AI is 5fps, video is 5fps.
-             
-             # ENABLE SMOOTH MODE:
-             # `get_display_frame` returns `self.stream.read()` (Raw, smooth).
-             # `process_loop` updates stats.
-             # We lose bounding boxes on the high-FPS feed?
-             # Yes, unless we re-draw.
-             # Given "Fix everything", smooth video is usually preferred over laggy-with-boxes.
-             # I will enable a "Raw" mode in `get_display_frame`.
-             pass
-        
-        # Return raw frame for smoothness
         return frame
 
     def process_loop(self):
+        # Log frame size on first iteration to verify resize
+        first_frame = True
+        
         while self.is_running:
             # Throttle Analysis to ~10 FPS to save CPU
             time.sleep(0.1)
@@ -174,6 +108,12 @@ class CameraSetup:
             grabbed, frame = self.stream.read()
             if not grabbed or frame is None:
                 continue
+            
+            # Debug: Log frame size once to verify 1280x720 resize
+            if first_frame:
+                h, w = frame.shape[:2]
+                print(f"[Camera {self.cam_id}] Processing frames at {w}x{h} (should be 1280x720)")
+                first_frame = False
 
             # --- Analytics Pipeline ---
             # 1. Tracking
@@ -182,7 +122,7 @@ class CameraSetup:
                 results = self.model.track(frame, persist=True, verbose=False, conf=0.3)[0]
                 detections = sv.Detections.from_ultralytics(results)
                 if detections.tracker_id is None:
-                    detections.tracker_id = np.empty(0, dtype=int)
+                    detections.tracker_id = np.full(len(detections), -1, dtype=int)
 
                 # Phone Detections
                 phone_detections = []
@@ -201,31 +141,41 @@ class CameraSetup:
                 sec_stats = {}
                 emp_stats = {}
                 
-                # We can produce an annotated frame here for "Debug" or low-fps stream
-                # annotated_debug = frame.copy() # Optional
+                # Create a copy for annotation
+                annotated_debug = frame.copy()
 
-                if 'traffic' in self.features:
-                    t_stats = self.module_traffic.update(detections)
-                    # annotated_debug = self.module_traffic.annotate(annotated_debug)
-                
-                if 'sales' in self.features:
-                    s_stats = self.module_sales.update(detections)
-                    # annotated_debug = self.module_sales.annotate(annotated_debug)
+                try:
+                    if 'traffic' in self.features:
+                        t_stats = self.module_traffic.update(detections, frame=frame)
+                        annotated_debug = self.module_traffic.annotate(annotated_debug)
+                    
+                    if 'sales' in self.features:
+                        s_stats = self.module_sales.update(detections)
+                        annotated_debug = self.module_sales.annotate(annotated_debug)
 
-                if 'inventory' in self.features:
-                    i_stats = self.module_inventory.update(detections)
-                    # annotated_debug = self.module_inventory.annotate(annotated_debug)
+                    if 'inventory' in self.features:
+                        i_stats = self.module_inventory.update(detections)
+                        annotated_debug = self.module_inventory.annotate(annotated_debug)
 
-                if 'security' in self.features:
-                    sec_stats = self.module_security.update(detections)
-                    # annotated_debug = self.module_security.annotate(annotated_debug)
+                    if 'security' in self.features:
+                        sec_stats = self.module_security.update(detections)
+                        annotated_debug = self.module_security.annotate(annotated_debug)
 
-                if 'employee' in self.features:
-                    emp_stats = self.module_employee.update(frame, detections, phone_detections)
+                    if 'employee' in self.features:
+                        emp_stats = self.module_employee.update(frame, detections, phone_detections)
+                        annotated_debug = self.module_employee.annotate(annotated_debug)
+                except Exception as e:
+                     print(f"[Camera {self.cam_id}] Crash in Analytics Update: {e}")
+                     # Print shapes for debugging
+                     if hasattr(detections, 'xyxy'): print(f"  xyxy: {detections.xyxy.shape}")
+                     if hasattr(detections, 'class_id'): print(f"  class: {detections.class_id.shape if detections.class_id is not None else 'None'}")
+                     if hasattr(detections, 'tracker_id'): print(f"  track: {detections.tracker_id.shape if detections.tracker_id is not None else 'None'}")
+                     import traceback
+                     traceback.print_exc()
                 
                 # 4. Update State
                 with self.lock:
-                    # self.frame = annotated_debug # Update legacy frame if needed
+                    self.annotated_frame = annotated_debug # Store for display
                     self.stats = {
                         "traffic": {"in": t_stats[0], "out": t_stats[1]},
                         "sales": s_stats,
@@ -246,16 +196,23 @@ class CameraSetup:
 
 class CameraManager:
     def __init__(self):
+        global YOLO
         print("[CameraManager] Initializing...")
         self.cameras = {} # id -> CameraSetup
         self.db = DatabaseManager()
         
-        # Load Model ONCE
-        print("[CameraManager] Loading YOLO Model...")
+        # Lazy load YOLO to prevent startup hang
+        print("[CameraManager] Loading YOLO library...")
         try:
+            if YOLO is None:
+                from ultralytics import YOLO as YOLOModel
+                YOLO = YOLOModel
+            print("[CameraManager] Loading YOLO Model...")
             self.model = YOLO(config.MODEL_PATH)
         except Exception as e:
              print(f"[ERROR] Model load failed: {e}")
+             import traceback
+             traceback.print_exc()
              self.model = None
 
         # Start Scheduler Thread
@@ -282,19 +239,32 @@ class CameraManager:
         return new_id
 
     def start_camera(self, cam_id):
-        if cam_id in self.cameras and self.cameras[cam_id].is_running:
-            return # Already running
+        # CRITICAL FIX: Always stop and recreate camera to reload zones
+        # This ensures analytics modules (SalesMonitor, InventoryMonitor) get fresh zone data
+        if cam_id in self.cameras:
+            if self.cameras[cam_id].is_running:
+                print(f"[CameraManager] Camera {cam_id} already running. Stopping to reload zones...")
+                self.cameras[cam_id].stop()
+            # Remove old instance
+            del self.cameras[cam_id]
             
         cam_data = self.db.get_camera(cam_id)
         if not cam_data:
-            print(f"[Box] Camera {cam_id} not found in DB.")
+            print(f"[CameraManager] Camera {cam_id} not found in DB.")
             return
 
-        print(f"[CameraManager] Starting Camera {cam_id}...")
+        print(f"[CameraManager] Starting Camera {cam_id} ({cam_data['name']})...")
+        print(f"[CameraManager]   Features: {cam_data.get('features', 'none')}")
         
-        # Load Zones
+        # Load Zones (ALWAYS reload from DB to get latest zones)
+        # 🔥 FIX: Always load zones for THIS camera only (removed auto-adopt logic)
         zones = self.db.get_zones(cam_id)
         
+        print(f"[CameraManager]   Loaded {len(zones)} zones from database")
+        for zone in zones:
+            print(f"[CameraManager]     - Zone ID: {zone['id']}, Name: {zone['name']}, Type: {zone['type']}")
+        
+        # Create fresh CameraSetup with latest zones
         setup = CameraSetup(
             cam_id=cam_id, 
             name=cam_data['name'], 
@@ -302,11 +272,16 @@ class CameraManager:
             model=self.model, 
             features=cam_data.get('features', ''),
             zones=zones,
-            store_id=cam_data.get('store_id')
+            store_id=cam_data.get('store_id'),
+            db_manager=self.db  # Share database connection
         )
+        
+        print(f"[CameraManager]   Analytics modules initialized with {len(zones)} zones")
+        
         self.cameras[cam_id] = setup
         setup.start()
         self.db.update_camera_status(cam_id, True)
+        print(f"[CameraManager] Camera {cam_id} started successfully")
 
     def stop_camera(self, cam_id):
         if cam_id in self.cameras:
@@ -339,7 +314,23 @@ class CameraManager:
             time.sleep(30) # Check every 30s
             try:
                 # Reload camera configs to get latest schedule
-                db_cams = self.db.get_cameras()
+                # Add retry logic for database locking
+                retries = 3
+                db_cams = None
+                while retries > 0 and db_cams is None:
+                    try:
+                        db_cams = self.db.get_cameras()
+                    except Exception as db_err:
+                        if "locked" in str(db_err).lower():
+                            print(f"[Scheduler] Database locked, retrying... ({retries} attempts left)")
+                            time.sleep(0.5)
+                            retries -= 1
+                        else:
+                            raise db_err
+                
+                if db_cams is None:
+                    print("[Scheduler] Failed to fetch cameras after retries, skipping this cycle")
+                    continue
                 
                 current_time = datetime.datetime.now().time()
                 
@@ -389,6 +380,8 @@ class CameraManager:
                         
             except Exception as e:
                 print(f"[Scheduler] Error: {e}")
+                import traceback
+                traceback.print_exc()
 
     def get_all_stats(self, store_id=None):
         """
@@ -470,6 +463,6 @@ class CameraManager:
 
     def get_frame(self, cam_id):
         if cam_id in self.cameras:
-            # New method: get frame directly from stream (smooth)
+            # Return the display frame (prioritizing annotated)
             return self.cameras[cam_id].get_display_frame()
         return None
