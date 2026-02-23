@@ -361,6 +361,16 @@ class DatabaseManager:
         self.conn.commit()
         return cursor.lastrowid
 
+    def update_camera(self, cam_id, store_id, name, source, type="rtsp", features="", start_time=None, end_time=None, is_continuous=True):
+        cursor = self.conn.cursor()
+        cursor.execute("""
+            UPDATE cameras 
+            SET name = ?, source = ?, type = ?, features = ?, start_time = ?, end_time = ?, is_continuous = ?
+            WHERE id = ? AND store_id = ?
+        """, (name, source, type, features, start_time, end_time, 1 if is_continuous else 0, cam_id, store_id))
+        self.conn.commit()
+        return cursor.rowcount > 0
+
     def get_cameras(self, store_id=None):
         cursor = self.conn.cursor()
         if store_id:

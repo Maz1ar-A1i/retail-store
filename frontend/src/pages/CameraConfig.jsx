@@ -89,22 +89,22 @@ const CameraConfig = () => {
     };
 
     const handleSaveCamera = async () => {
-        if (selectedCamId) {
-            alert("Editing existing camera settings not implemented. Please create new.");
-            return;
-        }
+        const method = selectedCamId ? 'PUT' : 'POST';
+        const url = selectedCamId ? `${API_Base}/cameras/${selectedCamId}` : `${API_Base}/cameras`;
 
         try {
-            const res = await fetch(`${API_Base}/cameras`, {
-                method: 'POST',
+            const res = await fetch(url, {
+                method: method,
                 headers: authHeaders,
                 body: JSON.stringify(camForm)
             });
             if (res.ok) {
                 const data = await res.json();
-                alert("Camera Saved!");
+                alert(selectedCamId ? "Camera Settings Updated!" : "Camera Saved!");
                 fetchCameras();
-                setSelectedCamId(data.id);
+                if (!selectedCamId) {
+                    setSelectedCamId(data.id);
+                }
             } else {
                 const err = await res.json();
                 alert(`Failed to save: ${err.detail || 'Server Error'}`);

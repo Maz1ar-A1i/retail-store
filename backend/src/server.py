@@ -332,6 +332,54 @@ def add_camera(cam: CameraInput, current_user: dict = Depends(get_current_user))
         return cams[-1] if cams else {}
     raise HTTPException(status_code=500, detail="Failed to add camera")
 
+@app.put("/cameras/{cam_id}")
+def update_camera(cam_id: int, cam_input: CameraInput, current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot manage cameras")
+
+    target_store_id = current_user['store_id']
+    if not target_store_id:
+         raise HTTPException(status_code=400, detail="User has no store assigned")
+         
+    # Verification of ownership
+    existing_cam = manager.db.get_camera(cam_id)
+    if not existing_cam or existing_cam['store_id'] != target_store_id:
+        raise HTTPException(status_code=403, detail="Not authorized or camera not found")
+
+    features_str = ",".join(cam_input.features) if cam_input.features else ""
+
+    # Directly execute the database update
+    success = manager.db.update_camera(
+        cam_id=cam_id, 
+        store_id=target_store_id,
+        name=cam_input.name,
+        source=cam_input.source,
+        type=cam_input.type,
+        features=features_str,
+        start_time=cam_input.start_time,
+        end_time=cam_input.end_time,
+        is_continuous=cam_input.is_continuous
+    )
+    
+    if not success:
+        raise HTTPException(status_code=500, detail="Database update failed")
+        
+    # Hot-reload in manager.cameras if currently running
+    if cam_id in manager.cameras:
+        with manager.cameras[cam_id].lock:
+            manager.cameras[cam_id].name = cam_input.name
+            manager.cameras[cam_id].source = cam_input.source
+            manager.cameras[cam_id].features = cam_input.features if cam_input.features else []
+            manager.cameras[cam_id].is_continuous = cam_input.is_continuous
+            manager.cameras[cam_id].start_time = cam_input.start_time
+            manager.cameras[cam_id].end_time = cam_input.end_time
+            
+            # Restart camera to pick up updated features like tracking modules
+            manager.stop_camera(cam_id)
+            manager.start_camera(cam_id)
+
+    return {"status": "success", "message": "Camera updated"}
+
 @app.delete("/cameras/{camera_id}")
 def delete_camera(camera_id: int, current_user: dict = Depends(get_current_user)):
     # STRICT RBAC: Admin cannot manage cameras
