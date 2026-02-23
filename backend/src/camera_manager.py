@@ -17,6 +17,7 @@ from src.modules.sales import SalesMonitor
 from src.modules.inventory import InventoryMonitor
 from src.modules.security import SecurityMonitor
 from src.modules.employee import EmployeeMonitor
+from src.modules.occupancy import OccupancyMonitor
 
 class CameraSetup:
     """
@@ -54,6 +55,7 @@ class CameraSetup:
         self.module_inventory = InventoryMonitor(self.db, self.zones)
         self.module_security = SecurityMonitor(self.db, self.zones)
         self.module_employee = EmployeeMonitor(self.db)
+        self.module_occupancy = OccupancyMonitor(self.db, self.zones)
     
     def start(self):
         if self.is_running: return
@@ -140,6 +142,7 @@ class CameraSetup:
                 i_stats = {}
                 sec_stats = {}
                 emp_stats = {}
+                occ_stats = {}
                 
                 # Create a copy for annotation
                 annotated_debug = frame.copy()
@@ -164,6 +167,10 @@ class CameraSetup:
                     if 'employee' in self.features:
                         emp_stats = self.module_employee.update(frame, detections, phone_detections)
                         annotated_debug = self.module_employee.annotate(annotated_debug)
+
+                    if 'staff_count' in self.features:
+                        occ_stats = self.module_occupancy.update(detections)
+                        annotated_debug = self.module_occupancy.annotate(annotated_debug)
                 except Exception as e:
                      print(f"[Camera {self.cam_id}] Crash in Analytics Update: {e}")
                      # Print shapes for debugging
@@ -181,11 +188,12 @@ class CameraSetup:
                         "sales": s_stats,
                         "inventory": i_stats,
                         "security": sec_stats,
-                        "employee": emp_stats
+                        "employee": emp_stats,
+                        "staff_count": occ_stats
                     }
                     
                     # Alerts
-                    new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', [])
+                    new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', []) + occ_stats.get('alerts', [])
                     for a in new_alerts:
                         self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
                     self.alerts = self.alerts[:20]

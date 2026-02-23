@@ -29,6 +29,10 @@ class PersonState:
         # Idle State
         self.state_history = [] # "WORKING" or "IDLE"
         self.prev_hand_landmarks = None
+        self.centroid_history = [] # List of (x, y, timestamp)
+        self.is_idle = False
+        self.idle_alert_sent = False
+        self.idle_since = 0
 
         # Sleep State
         self.is_sleeping = False
@@ -37,8 +41,9 @@ class PersonState:
         self.blink_timestamps = []
         self.is_eyes_closed = False
         
-        # GupShup State
+        # GupShup / Mobile Alert state
         self.mar_history = []
+        self.mobile_alert_sent = False
 
     def update_mobile(self, is_active, dt):
         if is_active:
@@ -81,6 +86,8 @@ class EmployeeMonitor:
     def __init__(self, db: DatabaseManager):
         self.db = db
         self.states = {} # person_id -> PersonState
+        self.interaction_timers = {} # pair (id1, id2) -> time_started
+        self.gathering_alerts_sent = set() # pair -> bool
         
         # MediaPipe Init
         self.mp_hands = mp.solutions.hands
@@ -201,8 +208,12 @@ class EmployeeMonitor:
             
             state.update_mobile(is_mobile_active_frame, dt)
             if state.is_using_mobile:
-                alerts.append(f"Mobile Usage: Staff {tracker_id}")
-                self.db.log_event("staff_violation", f"mobile_usage_id_{tracker_id}")
+                if not state.mobile_alert_sent:
+                    alerts.append(f"Mobile Usage: Staff {tracker_id}")
+                    self.db.log_event("staff_violation", f"mobile_usage_id_{tracker_id}")
+                    state.mobile_alert_sent = True
+            else:
+                state.mobile_alert_sent = False
 
             # --- B. Sleep Detection ---
             # Match person to Face Landmarks
@@ -245,11 +256,68 @@ class EmployeeMonitor:
                     state.start_close_time = None
 
             # --- C. Idle Detection (Simple Movement) ---
-            # If person bbox centroid hasn't moved much?
-            # Or use Pose landmarks for detailed analysis.
-            # Simplified:
-            # We track centroid movement over time?
-            pass
+            # Track centroid movement over the last 10 seconds
+            state.centroid_history.append((p_center[0], p_center[1], current_time))
+            # Remove old history > 10s
+            state.centroid_history = [pt for pt in state.centroid_history if current_time - pt[2] <= 10.0]
+            
+            if len(state.centroid_history) > 10: # ensure we have some data
+                xs = [pt[0] for pt in state.centroid_history]
+                ys = [pt[1] for pt in state.centroid_history]
+                max_dist = math.sqrt((max(xs) - min(xs))**2 + (max(ys) - min(ys))**2)
+                
+                # If moved less than 20 pixels in 10 seconds, consider idle
+                if max_dist < 20.0:
+                    if not state.is_idle:
+                        state.is_idle = True
+                        state.idle_since = current_time
+                    elif current_time - state.idle_since > 10.0 and not state.idle_alert_sent:
+                        alerts.append(f"Idle: Staff {tracker_id}")
+                        self.db.log_event("staff_violation", f"idle_id_{tracker_id}")
+                        state.idle_alert_sent = True
+                else:
+                    state.is_idle = False
+                    state.idle_alert_sent = False
+                    state.idle_since = 0
+
+        # --- D. Talking / Gathering Detection (GupShup) ---
+        # Compare distances between all pairs of active tracked people
+        active_ids = list(self.states.keys())
+        current_pairs = set()
+        for i in range(len(active_ids)):
+            for j in range(i + 1, len(active_ids)):
+                id1, id2 = active_ids[i], active_ids[j]
+                
+                # Get last known center points (most recent in history)
+                hist1 = self.states[id1].centroid_history
+                hist2 = self.states[id2].centroid_history
+                
+                if not hist1 or not hist2:
+                    continue
+                    
+                pt1, pt2 = hist1[-1], hist2[-1]
+                dist = calculate_distance((pt1[0], pt1[1]), (pt2[0], pt2[1]))
+                
+                # If within interaction distance (e.g., 150 pixels)
+                if dist < 150.0:
+                    pair = tuple(sorted([id1, id2]))
+                    current_pairs.add(pair)
+                    
+                    if pair not in self.interaction_timers:
+                        self.interaction_timers[pair] = current_time
+                    
+                    duration = current_time - self.interaction_timers[pair]
+                    if duration > 15.0 and pair not in self.gathering_alerts_sent:
+                        alerts.append(f"Talking/Gathering: Staff {id1} & {id2}")
+                        self.db.log_event("staff_violation", f"gathering_{id1}_{id2}")
+                        self.gathering_alerts_sent.add(pair)
+                        
+        # Clean up old interaction timers for pairs that broke apart
+        expired_pairs = [p for p in self.interaction_timers if p not in current_pairs]
+        for p in expired_pairs:
+            del self.interaction_timers[p]
+            if p in self.gathering_alerts_sent:
+                self.gathering_alerts_sent.remove(p)
 
         # Cleanup
         to_remove = []
@@ -261,13 +329,22 @@ class EmployeeMonitor:
 
         # Serializable states for API
         serialized_states = {}
+        # Pre-calculate who is talking for serialization
+        talking_ids = set()
+        for pair in self.interaction_timers:
+             if current_time - self.interaction_timers[pair] > 15.0:
+                 talking_ids.add(pair[0])
+                 talking_ids.add(pair[1])
+                 
         for pid, st in self.states.items():
             serialized_states[int(pid)] = {
                 "person_id": int(st.person_id),
                 "is_using_mobile": bool(st.is_using_mobile),
-                "is_active": bool(st.mobile_active_time > 0),
+                "is_active": not bool(st.is_idle),
                 "is_sleeping": bool(st.is_sleeping),
-                "is_eyes_closed": bool(st.is_eyes_closed)
+                "is_eyes_closed": bool(st.is_eyes_closed),
+                "is_idle": bool(st.is_idle),
+                "is_talking": (int(pid) in talking_ids)
             }
 
         return {"alerts": alerts, "states": serialized_states}

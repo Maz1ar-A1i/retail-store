@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { Users, Clock, Shield, UserX, AlertTriangle, TrendingUp } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -28,6 +29,7 @@ const Dashboard = () => {
     const [alerts, setAlerts] = useState([]);
     const [loading, setLoading] = useState(true);
     const { token } = useAuth();
+    const navigate = useNavigate();
 
     useEffect(() => {
         const fetchData = async () => {
@@ -74,6 +76,16 @@ const Dashboard = () => {
         engagement: v.engagement_score
     }));
 
+    // Calculate dynamic conversion rates for UI boxes
+    const totalFootfallIn = footfallStats?.aggregates?.total_in || 0;
+    const totalFootfallOut = footfallStats?.aggregates?.total_out || 0;
+    const footfallConversionRate = totalFootfallIn > 0 ? ((totalFootfallOut / totalFootfallIn) * 100).toFixed(1) : 0;
+
+    const counterConversionRate = conversionStats?.overall_conversion_rate || 0;
+
+    const totalCategoryCustomers = Object.values(inventory).reduce((sum, zone) => sum + (zone.total_customers || 0), 0);
+    const categoryConversionRate = totalFootfallIn > 0 ? ((totalCategoryCustomers / totalFootfallIn) * 100).toFixed(1) : 0;
+
     const handleDownloadReport = async (type) => {
         let endpoint = "";
         let filename = "";
@@ -90,6 +102,9 @@ const Dashboard = () => {
         } else if (type === 'footfall') {
             endpoint = "/analytics/footfall/report";
             filename = `footfall_report_${new Date().toISOString()}.csv`;
+        } else if (type === 'alerts') {
+            endpoint = "/analytics/alerts/report";
+            filename = `notifications_report_${new Date().toISOString()}.csv`;
         }
 
         try {
@@ -149,6 +164,13 @@ const Dashboard = () => {
                     >
                         Footfall Report
                     </button>
+                    <button
+                        onClick={() => handleDownloadReport('alerts')}
+                        className="flex items-center gap-2 px-3 py-2 bg-red-600 hover:bg-red-700 rounded-lg text-sm font-bold transition"
+                        title="Download Notifications Report (.csv)"
+                    >
+                        Notifications Report
+                    </button>
                 </div>
             </header>
 
@@ -191,48 +213,6 @@ const Dashboard = () => {
                 />
             </div>
 
-            {/* VISITOR FOOT FALL SECTION */}
-            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-                {/* Metrics */}
-                <div className="lg:col-span-1 space-y-4">
-                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total IN</p>
-                        <p className="text-2xl font-mono text-green-400">{footfallStats?.aggregates?.total_in || 0}</p>
-                    </div>
-                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total OUT</p>
-                        <p className="text-2xl font-mono text-red-400">{footfallStats?.aggregates?.total_out || 0}</p>
-                    </div>
-                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Net Visitors</p>
-                        <p className="text-2xl font-mono text-blue-400">{footfallStats?.aggregates?.net_visitors || 0}</p>
-                    </div>
-                </div>
-
-                {/* Chart */}
-                <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-6">
-                    <h3 className="font-semibold mb-6 flex items-center gap-2">
-                        <TrendingUp size={18} className="text-purple-500" />
-                        Visitor Trends (Last 24h)
-                    </h3>
-                    <div className="h-64">
-                        <ResponsiveContainer width="100%" height="100%">
-                            <LineChart data={footfallStats?.graph || []}>
-                                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                                <XAxis dataKey="time" stroke="#9CA3AF" />
-                                <YAxis stroke="#9CA3AF" label={{ value: 'Visitors', angle: -90, position: 'insideLeft', fill: '#9CA3AF' }} />
-                                <Tooltip
-                                    contentStyle={{ backgroundColor: '#111827', borderColor: '#374151' }}
-                                    itemStyle={{ color: '#E5E7EB' }}
-                                />
-                                <Legend wrapperStyle={{ paddingTop: '10px' }} />
-                                <Line type="monotone" dataKey="in" name="IN" stroke="#10B981" strokeWidth={2} dot={{ r: 4 }} />
-                                <Line type="monotone" dataKey="out" name="OUT" stroke="#EF4444" strokeWidth={2} dot={{ r: 4 }} />
-                            </LineChart>
-                        </ResponsiveContainer>
-                    </div>
-                </div>
-            </div>
 
             {/* COUNTER PERFORMANCE SECTION */}
             <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
@@ -249,6 +229,10 @@ const Dashboard = () => {
                     <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
                         <p className="text-gray-400 text-xs uppercase font-bold mb-1">Min Wait Time</p>
                         <p className="text-2xl font-mono text-green-400">{counterStats?.aggregates?.min_wait || 0}s</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Counter Conv. Rate</p>
+                        <p className="text-2xl font-mono text-purple-400">{counterConversionRate}%</p>
                     </div>
                 </div>
 
@@ -278,7 +262,7 @@ const Dashboard = () => {
                 </div>
             </div>
 
-            {/* CONVERSION RATE SECTION */}
+            {/* FOOTFALL SECTION */}
             <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
                 {/* Metrics */}
                 <div className="lg:col-span-1 space-y-4">
@@ -287,8 +271,12 @@ const Dashboard = () => {
                         <p className="text-2xl font-mono text-green-400">{conversionStats?.overall_conversion_rate || 0}%</p>
                     </div>
                     <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total Entries</p>
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Footfall IN</p>
                         <p className="text-2xl font-mono text-blue-400">{conversionStats?.total_entries || 0}</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Footfall OUT</p>
+                        <p className="text-2xl font-mono text-red-400">{conversionStats?.total_exits || 0}</p>
                     </div>
                     <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
                         <p className="text-gray-400 text-xs uppercase font-bold mb-1">Conversions</p>
@@ -300,7 +288,7 @@ const Dashboard = () => {
                 <div className="lg:col-span-3 bg-gray-900 border border-gray-800 rounded-xl p-6">
                     <h3 className="font-semibold mb-6 flex items-center gap-2">
                         <TrendingUp size={18} className="text-green-500" />
-                        Daily Conversion Rate (Last 7 Days)
+                        Footfall (Last 7 Days)
                     </h3>
                     <div className="h-64">
                         <ResponsiveContainer width="100%" height="100%">
@@ -315,7 +303,8 @@ const Dashboard = () => {
                                 />
                                 <Legend wrapperStyle={{ paddingTop: '10px' }} />
                                 <Line yAxisId="left" type="monotone" dataKey="conversion_rate" name="Conversion Rate (%)" stroke="#10B981" strokeWidth={2} dot={{ r: 4 }} />
-                                <Line yAxisId="right" type="monotone" dataKey="entries" name="Total Entries" stroke="#3B82F6" strokeWidth={2} dot={{ r: 4 }} />
+                                <Line yAxisId="right" type="monotone" dataKey="entries" name="Footfall IN" stroke="#3B82F6" strokeWidth={2} dot={{ r: 4 }} />
+                                <Line yAxisId="right" type="monotone" dataKey="exits" name="Footfall OUT" stroke="#EF4444" strokeWidth={2} dot={{ r: 4 }} />
                                 <Line yAxisId="right" type="monotone" dataKey="conversions" name="Conversions" stroke="#A78BFA" strokeWidth={2} dot={{ r: 4 }} />
                             </LineChart>
                         </ResponsiveContainer>
@@ -323,7 +312,19 @@ const Dashboard = () => {
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+                {/* Metrics */}
+                <div className="lg:col-span-1 space-y-4">
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Total Category Customers</p>
+                        <p className="text-2xl font-mono text-white">{totalCategoryCustomers}</p>
+                    </div>
+                    <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                        <p className="text-gray-400 text-xs uppercase font-bold mb-1">Category Conv. Rate</p>
+                        <p className="text-2xl font-mono text-purple-400">{categoryConversionRate}%</p>
+                    </div>
+                </div>
+
                 {/* Engagement Chart */}
                 <div className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl p-6">
                     <h3 className="font-semibold mb-6">Category Performance Analytics</h3>
@@ -354,7 +355,15 @@ const Dashboard = () => {
                             <p className="text-gray-500 text-center py-8 text-sm">No recent alerts</p>
                         ) : (
                             alerts.map((alert, idx) => (
-                                <div key={idx} className="p-3 bg-gray-800/50 rounded-lg border border-gray-700/50">
+                                <div
+                                    key={idx}
+                                    className="p-3 bg-gray-800/50 rounded-lg border border-gray-700/50 cursor-pointer hover:bg-gray-800 transition"
+                                    onClick={() => {
+                                        if (alert.cam_id) {
+                                            navigate('/cameras', { state: { expandCameraId: alert.cam_id } });
+                                        }
+                                    }}
+                                >
                                     <div className="flex justify-between items-start mb-1">
                                         <span className="text-xs font-mono text-gray-500">{alert.time}</span>
                                         <span className="text-xs bg-gray-700 px-1.5 py-0.5 rounded text-gray-300">

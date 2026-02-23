@@ -23,7 +23,7 @@ const Register = () => {
                 throw new Error(data.detail || 'Registration failed');
             }
 
-            alert("Registration Successful! Please Login.");
+            alert("Registration Successful! An Admin must activate your store's subscription before you can login.");
             navigate('/login');
         } catch (err) {
             setError(err.message);

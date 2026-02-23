@@ -84,7 +84,10 @@ const Layout = () => {
                             // But keeping it simple: just diff against last seen
 
                             // Check if it is a security alert (Keyword "ALERT" or "Restricted" or "Prohibited" or "Person detected")
-                            if (topAlert.msg.includes("ALERT") || topAlert.msg.includes("Prohibited")) {
+                            // Or a Staff Monitoring alert ("Mobile", "Idle", "Talking", "Sleeping")
+                            // Or a Staff Count occupancy violation ("Staff Count")
+                            const msg = topAlert.msg;
+                            if (msg.includes("ALERT") || msg.includes("Prohibited") || msg.includes("Mobile") || msg.includes("Idle") || msg.includes("Talking") || msg.includes("Sleeping") || msg.includes("Staff Count")) {
                                 playAlertSound();
                             }
                             lastAlertRef.current = alertSig;

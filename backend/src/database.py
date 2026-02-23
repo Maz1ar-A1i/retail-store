@@ -30,6 +30,7 @@ class DatabaseManager:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT UNIQUE NOT NULL,
                 owner_user_id INTEGER,
+                subscription_status TEXT DEFAULT 'inactive',
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY(owner_user_id) REFERENCES users(id)
             )
@@ -63,6 +64,11 @@ class DatabaseManager:
 
         # Migrations
         try:
+            cursor.execute("ALTER TABLE stores ADD COLUMN subscription_status TEXT DEFAULT 'inactive'")
+        except sqlite3.OperationalError:
+            pass
+
+        try:
             cursor.execute("ALTER TABLE cameras ADD COLUMN features TEXT DEFAULT ''")
         except sqlite3.OperationalError:
             pass 
@@ -82,6 +88,7 @@ class DatabaseManager:
             cursor.execute("ALTER TABLE cameras ADD COLUMN is_continuous BOOLEAN DEFAULT 1")
         except sqlite3.OperationalError: pass
         
+        
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS zones (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,9 +96,15 @@ class DatabaseManager:
                 name TEXT,
                 type TEXT,
                 points TEXT,
+                expected_count INTEGER,
                 FOREIGN KEY(camera_id) REFERENCES cameras(id)
             )
         """)
+        
+        try:
+            cursor.execute("ALTER TABLE zones ADD COLUMN expected_count INTEGER")
+        except sqlite3.OperationalError:
+            pass
         
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS counter_sessions (
@@ -254,7 +267,7 @@ class DatabaseManager:
     def create_store(self, name, owner_user_id=None):
         cursor = self.conn.cursor()
         try:
-            cursor.execute("INSERT INTO stores (name, owner_user_id) VALUES (?, ?)", (name, owner_user_id))
+            cursor.execute("INSERT INTO stores (name, owner_user_id, subscription_status) VALUES (?, ?, 'inactive')", (name, owner_user_id))
             self.conn.commit()
             return cursor.lastrowid
         except sqlite3.IntegrityError:
@@ -262,12 +275,26 @@ class DatabaseManager:
             
     def get_all_stores(self):
         cursor = self.conn.cursor()
-        cursor.execute("SELECT id, name, owner_user_id FROM stores")
+        cursor.execute("SELECT id, name, owner_user_id, subscription_status FROM stores")
         rows = cursor.fetchall()
         stores = []
         for r in rows:
-            stores.append({"id": r[0], "name": r[1], "owner_user_id": r[2]})
+            stores.append({"id": r[0], "name": r[1], "owner_user_id": r[2], "subscription_status": r[3] or 'inactive'})
         return stores
+
+    def get_store_by_id(self, store_id):
+        cursor = self.conn.cursor()
+        cursor.execute("SELECT id, name, owner_user_id, subscription_status FROM stores WHERE id = ?", (store_id,))
+        row = cursor.fetchone()
+        if row:
+            return {"id": row[0], "name": row[1], "owner_user_id": row[2], "subscription_status": row[3] or 'inactive'}
+        return None
+
+    def update_store_subscription(self, store_id, status):
+        cursor = self.conn.cursor()
+        cursor.execute("UPDATE stores SET subscription_status = ? WHERE id = ?", (status, store_id))
+        self.conn.commit()
+        return True
 
     def delete_store(self, store_id):
         retries = 5
@@ -395,18 +422,18 @@ class DatabaseManager:
         self.conn.commit()
 
     # --- Zone CRUD ---
-    def add_zone(self, cam_id, name, zone_type, points):
+    def add_zone(self, cam_id, name, zone_type, points, expected_count=None):
         """
         points: JSON string or whatever format you prefer (e.g. "[[x,y],[x,y]]")
         """
         cursor = self.conn.cursor()
-        cursor.execute("INSERT INTO zones (camera_id, name, type, points) VALUES (?, ?, ?, ?)", (cam_id, name, zone_type, points))
+        cursor.execute("INSERT INTO zones (camera_id, name, type, points, expected_count) VALUES (?, ?, ?, ?, ?)", (cam_id, name, zone_type, points, expected_count))
         self.conn.commit()
         return cursor.lastrowid
 
     def get_zones(self, cam_id):
         cursor = self.conn.cursor()
-        cursor.execute("SELECT id, name, type, points FROM zones WHERE camera_id = ?", (cam_id,))
+        cursor.execute("SELECT id, name, type, points, expected_count FROM zones WHERE camera_id = ?", (cam_id,))
         rows = cursor.fetchall()
         zones = []
         for r in rows:
@@ -414,7 +441,8 @@ class DatabaseManager:
                 "id": r[0],
                 "name": r[1],
                 "type": r[2],
-                "points": r[3]
+                "points": r[3],
+                "expected_count": r[4]
             })
         return zones
 
@@ -633,6 +661,7 @@ class DatabaseManager:
             SELECT 
                 DATE(ft.timestamp) as date,
                 COUNT(DISTINCT CASE WHEN ft.zone_type = 'in' THEN ft.track_id END) as total_entries,
+                COUNT(DISTINCT CASE WHEN ft.zone_type = 'out' THEN ft.track_id END) as total_exits,
                 (SELECT COUNT(DISTINCT cs.track_id) 
                  FROM counter_sessions cs 
                  JOIN cameras c2 ON cs.cam_id = c2.id
@@ -653,22 +682,26 @@ class DatabaseManager:
         
         daily_data = []
         total_entries = 0
+        total_exits = 0
         total_conversions = 0
         
         for r in rows:
-            date, entries, conversions = r
+            date, entries, exits, conversions = r
             entries = entries or 0
+            exits = exits or 0
             conversions = conversions or 0
             conversion_rate = (conversions / entries * 100) if entries > 0 else 0
             
             daily_data.append({
                 "date": date,
                 "entries": entries,
+                "exits": exits,
                 "conversions": conversions,
                 "conversion_rate": round(conversion_rate, 1)
             })
             
             total_entries += entries
+            total_exits += exits
             total_conversions += conversions
         
         overall_rate = (total_conversions / total_entries * 100) if total_entries > 0 else 0
@@ -676,6 +709,7 @@ class DatabaseManager:
         return {
             "overall_conversion_rate": round(overall_rate, 1),
             "total_entries": total_entries,
+            "total_exits": total_exits,
             "total_conversions": total_conversions,
             "daily_data": list(reversed(daily_data))  # Oldest to newest for graph
         }

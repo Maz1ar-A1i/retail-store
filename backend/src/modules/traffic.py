@@ -81,6 +81,7 @@ class TrafficMonitor:
                         start = sv.Point(int(pts[0][0]), int(pts[0][1]))
                         end = sv.Point(int(pts[1][0]), int(pts[1][1]))
                         self.line_zone = sv.LineZone(start=start, end=end)
+                        self.line_zone_db_id = z['id']
                         print(f"Traffic Monitor: Using dynamic line {z['name']}")
                 except Exception as e:
                     print(f"Error parsing traffic line: {e}")
@@ -122,10 +123,12 @@ class TrafficMonitor:
             in_crossed, out_crossed = cross_result
             
             for _ in range(in_crossed.sum()):
-                self.db.log_event("footfall_in", 1)
+                if self.cam_id and hasattr(self, 'line_zone_db_id'):
+                    self.db.log_footfall_event(self.cam_id, self.line_zone_db_id, 'in', None)
             
             for _ in range(out_crossed.sum()):
-                self.db.log_event("footfall_out", 1)
+                if self.cam_id and hasattr(self, 'line_zone_db_id'):
+                    self.db.log_footfall_event(self.cam_id, self.line_zone_db_id, 'out', None)
             
             line_in = int(self.line_zone.in_count)
             line_out = int(self.line_zone.out_count)

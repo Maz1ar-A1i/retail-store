@@ -21,7 +21,8 @@ const CameraConfig = () => {
         { id: 'traffic_zone_out', label: 'Visitors Foot Fall - OUT Zone', color: 'red' },
         { id: 'cash_zone', label: 'Customers at Counter Zone', color: 'green' },
         { id: 'queue_zone', label: 'Queue Area', color: 'orange' },
-        { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' }
+        { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' },
+        { id: 'staff_count', label: 'Staff Count Limit Zone', color: 'orange' }
     ];
     const [zoneType, setZoneType] = useState('restricted');
 
@@ -129,10 +130,20 @@ const CameraConfig = () => {
         const zoneName = prompt("Enter Zone Name (e.g., Entry Zone, Exit Zone):");
         if (!zoneName) return;
 
+        let expectedCount = null;
+        if (zoneType === 'staff_count') {
+            const countStr = prompt("Enter expected/limit staff count (e.g., 6) for this zone:");
+            if (!countStr || isNaN(parseInt(countStr))) {
+                return alert("Invalid count. Zone creation cancelled.");
+            }
+            expectedCount = parseInt(countStr);
+        }
+
         const newZone = {
             name: zoneName,
             type: zoneType,
-            points: JSON.stringify(currentPoints)
+            points: JSON.stringify(currentPoints),
+            expected_count: expectedCount
         };
 
         const res = await fetch(`${API_Base}/cameras/${selectedCamId}/zones`, {
@@ -181,7 +192,7 @@ const CameraConfig = () => {
         if (!isDrawing) return;
         const canvas = canvasRef.current;
         const rect = canvas.getBoundingClientRect();
-        
+
         // Get click position relative to the displayed canvas
         const displayX = e.clientX - rect.left;
         const displayY = e.clientY - rect.top;
@@ -276,13 +287,14 @@ const CameraConfig = () => {
                     <div>
                         <label className="block text-sm text-gray-400 mb-1">Features</label>
                         <div className="flex flex-wrap gap-2">
-                            {['traffic', 'sales', 'inventory', 'security', 'employee'].map(f => {
+                            {['traffic', 'sales', 'inventory', 'security', 'employee', 'staff_count'].map(f => {
                                 const labels = {
                                     traffic: 'Visitors Foot Fall',
                                     sales: 'Customers at Counter',
                                     inventory: 'Category Performance',
                                     security: 'Prohibited Zone',
-                                    employee: 'Staff Monitoring'
+                                    employee: 'Staff Monitoring',
+                                    staff_count: 'Staff Count'
                                 };
                                 return (
                                     <label key={f} className="flex items-center gap-2 bg-gray-800 px-2 py-1 rounded cursor-pointer">

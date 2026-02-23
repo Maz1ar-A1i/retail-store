@@ -61,6 +61,7 @@ class ZoneInput(BaseModel):
     name: str
     type: str
     points: str # JSON string of points
+    expected_count: Optional[int] = None
 
 class UserCreate(BaseModel):
     username: str
@@ -70,6 +71,9 @@ class UserCreate(BaseModel):
 
 class StoreCreate(BaseModel):
     name: str
+
+class StoreSubscriptionUpdate(BaseModel):
+    status: str # 'active' or 'inactive'
 
 class RegisterInput(BaseModel):
     username: str
@@ -86,14 +90,28 @@ class Token(BaseModel):
 async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
     db = DatabaseManager()
     user = db.get_user_by_username(form_data.username)
-    db.close()
     
     if not user or not verify_password(form_data.password, user['password_hash']):
+        db.close()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    # Check Subscription Status
+    if user['store_id'] is not None:
+        store = db.get_store_by_id(user['store_id'])
+        if not store or store['subscription_status'] != 'active':
+            # Admin can bypass this, but not store users/employees.
+            if user['role'] != 'admin':
+                db.close()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Your store's subscription is inactive. Please contact the administrator.",
+                )
+    
+    db.close()
     
     # Create token
     access_token = create_access_token(
@@ -196,6 +214,24 @@ async def get_all_stores(current_user: dict = Depends(get_current_user)):
     stores = db.get_all_stores()
     db.close()
     return stores
+
+@app.put("/stores/{store_id}/subscription")
+def update_store_subscription(store_id: int, data: StoreSubscriptionUpdate, current_user: dict = Depends(get_current_user)):
+    if current_user['role'] != 'admin':
+        raise HTTPException(status_code=403, detail="Only admins can update subscriptions")
+    
+    if data.status not in ["active", "inactive"]:
+        raise HTTPException(status_code=400, detail="Invalid status. Must be 'active' or 'inactive'")
+        
+    db = DatabaseManager()
+    store = db.get_store_by_id(store_id)
+    if not store:
+        db.close()
+        raise HTTPException(status_code=404, detail="Store not found")
+        
+    db.update_store_subscription(store_id, data.status)
+    db.close()
+    return {"status": "success", "message": f"Store subscription updated to {data.status}"}
 
 @app.delete("/stores/{store_id}")
 def delete_store(store_id: int, current_user: dict = Depends(get_current_user)):
@@ -344,7 +380,7 @@ def add_zone(cam_id: int, zone: ZoneInput, current_user: dict = Depends(get_curr
     if cam['store_id'] != current_user['store_id']:
          raise HTTPException(status_code=403, detail="Not authorized")
 
-    new_id = manager.db.add_zone(cam_id, zone.name, zone.type, zone.points)
+    new_id = manager.db.add_zone(cam_id, zone.name, zone.type, zone.points, zone.expected_count)
     
     # 🔥 FIX: Reload camera to activate zone immediately
     if cam_id in manager.cameras:
@@ -454,6 +490,40 @@ def get_alerts(current_user: dict = Depends(get_current_user)):
         return []
     return manager.get_latest_alerts(store_id=store_id)
 
+@app.get("/analytics/alerts/report")
+def export_alerts_csv_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
+    if current_user['role'] == 'admin':
+        if not store_id:
+            raise HTTPException(status_code=400, detail="store_id is required for admins")
+        target_store_id = store_id
+    else:
+        target_store_id = current_user['store_id']
+    
+    import io
+    import csv
+    import time
+    
+    output = io.StringIO()
+    writer = csv.writer(output)
+    
+    writer.writerow(["Notifications Report Generated", time.strftime("%Y-%m-%d %H:%M:%S")])
+    writer.writerow([])
+    writer.writerow(["Time", "Camera Name", "Message"])
+    
+    target_store_id = current_user['store_id']
+    all_alerts = manager.get_latest_alerts(target_store_id)
+    
+    for a in all_alerts:
+        writer.writerow([a['time'], a.get('cam_name', 'Unknown'), a['msg']])
+        
+    output.seek(0)
+    
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=notifications_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"}
+    )
+
 @app.get("/analytics/counter")
 def get_counter_analytics(current_user: dict = Depends(get_current_user)):
     # STRICT RBAC: Admin cannot view stats
@@ -544,10 +614,14 @@ def video_feed(id: int = Query(..., description="Camera ID"), token: str = Query
 
 
 @app.get("/report/csv")
-def export_csv_report(current_user: dict = Depends(get_current_user)):
-    # STRICT RBAC: Admin cannot view reports
+def export_csv_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     if current_user['role'] == 'admin':
-        raise HTTPException(status_code=403, detail="Admins cannot view reports")
+        if not store_id:
+            raise HTTPException(status_code=400, detail="store_id is required for admins")
+        target_store_id = store_id
+    else:
+        target_store_id = current_user['store_id']
+
     import io
     import csv
     
@@ -558,8 +632,6 @@ def export_csv_report(current_user: dict = Depends(get_current_user)):
     writer.writerow([])
     
     writer.writerow(["Camera ID", "Name", "Modules Enabled", "Visitors (In)", "Visitors (Out)", "Customers", "Prohibited Zone Alerts Count"])
-    
-    target_store_id = current_user['store_id']
 
     for cam_id, cam in manager.cameras.items():
         if target_store_id is not None and cam.store_id != target_store_id:
@@ -663,8 +735,55 @@ def export_category_performance_report(cam_id: int, current_user: dict = Depends
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
 
+@app.get("/analytics/inventory/report")
+def export_inventory_report_summary(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
+    """
+    Exports "Category Performance Report" as Excel.
+    Scope: All active cameras with 'inventory' feature for the current store.
+    """
+    if current_user['role'] == 'admin':
+        if not store_id:
+            raise HTTPException(status_code=400, detail="store_id is required for admins")
+        target_store_id = store_id
+    else:
+        target_store_id = current_user['store_id']
+        if not target_store_id:
+            raise HTTPException(status_code=400, detail="No store assigned to user")
+
+    import io
+    import pandas as pd
+
+    # Gather data from all active cameras via manager
+    all_stats = manager.get_all_stats(store_id=target_store_id)
+    inventory_stats = all_stats.get('inventory', {})
+    
+    # Format into DataFrame list
+    rows = []
+    for zone_name, data in inventory_stats.items():
+        rows.append({
+            "Zone Name": zone_name,
+            "Total Customers (Unique)": data.get('engagement_score', 0), # Using engagement as total proxy based on how get_all_stats aggregates
+            "Current Occupancy": data.get('current', 0)
+        })
+
+    if not rows:
+        df = pd.DataFrame({"Message": ["No category performance data available for this store."]})
+    else:
+        df = pd.DataFrame(rows)
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Category Performance', index=False)
+        
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+    )
+        
 @app.get("/analytics/counter/report")
-def export_counter_report(current_user: dict = Depends(get_current_user)):
+def export_counter_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     """
     Exports "Customers at Counter Report" as Excel.
     Scope: All cameras with 'sales' feature.
@@ -673,16 +792,15 @@ def export_counter_report(current_user: dict = Depends(get_current_user)):
     print(f"[COUNTER REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
     try:
-        # RBAC: Allow store_user and employee roles (not just admin)
-        # Admin should not access reports per RBAC policy
         if current_user['role'] == 'admin':
-            print(f"[COUNTER REPORT] Admin user attempted to access report - blocked by RBAC")
-            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
-        
-        target_store_id = current_user['store_id']
-        if not target_store_id:
-            print(f"[COUNTER REPORT] User has no store assigned")
-            raise HTTPException(status_code=400, detail="No store assigned to user")
+            if not store_id:
+                raise HTTPException(status_code=400, detail="store_id is required for admins")
+            target_store_id = store_id
+        else:
+            target_store_id = current_user['store_id']
+            if not target_store_id:
+                print(f"[COUNTER REPORT] User has no store assigned")
+                raise HTTPException(status_code=400, detail="No store assigned to user")
 
         import pandas as pd
         import io
@@ -733,7 +851,10 @@ def export_counter_report(current_user: dict = Depends(get_current_user)):
                 report_df.columns = ['Camera Name', 'Track ID', 'Entry Time', 'Exit Time', 'Duration (s)']
                 
                 # Write Data
-                sheet_name = str(cam_name)[:30] # Excel sheet limit 31 chars
+                import re
+                escaped_cam_name = re.sub(r'[\[\]\:\*\?\/\\]', '', str(cam_name))
+                sheet_name = escaped_cam_name[:31] # Excel sheet limit 31 chars
+                if not sheet_name: sheet_name = "Camera"
                 report_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=0)
                 
                 # Summary Stats
@@ -772,7 +893,7 @@ def export_counter_report(current_user: dict = Depends(get_current_user)):
 
 
 @app.get("/analytics/footfall/report")
-def export_footfall_report(current_user: dict = Depends(get_current_user)):
+def export_footfall_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     """
     Exports "Visitor Foot Fall Report" as CSV.
     Includes zone-wise visitor counts (IN/OUT), hourly breakdown, and camera aggregation.
@@ -780,15 +901,15 @@ def export_footfall_report(current_user: dict = Depends(get_current_user)):
     print(f"[FOOTFALL REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
     try:
-        # RBAC: Admin cannot access reports
         if current_user['role'] == 'admin':
-            print(f"[FOOTFALL REPORT] Admin user attempted to access report - blocked by RBAC")
-            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
-        
-        target_store_id = current_user['store_id']
-        if not target_store_id:
-            print(f"[FOOTFALL REPORT] User has no store assigned")
-            raise HTTPException(status_code=400, detail="No store assigned to user")
+            if not store_id:
+                raise HTTPException(status_code=400, detail="store_id is required for admins")
+            target_store_id = store_id
+        else:
+            target_store_id = current_user['store_id']
+            if not target_store_id:
+                print(f"[FOOTFALL REPORT] User has no store assigned")
+                raise HTTPException(status_code=400, detail="No store assigned to user")
 
         import io
         import csv
@@ -860,7 +981,7 @@ def export_footfall_report(current_user: dict = Depends(get_current_user)):
 
 
 @app.get("/analytics/inventory/report")
-def export_inventory_report(current_user: dict = Depends(get_current_user)):
+def export_inventory_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     """
     Exports "Category Performance Report" as Excel.
     Scope: All cameras with 'inventory' feature.
@@ -869,16 +990,15 @@ def export_inventory_report(current_user: dict = Depends(get_current_user)):
     print(f"[INVENTORY REPORT] Request from user: {current_user['username']} (role: {current_user['role']}, store_id: {current_user['store_id']})")
     
     try:
-        # RBAC: Allow store_user and employee roles (not just admin)
-        # Admin should not access reports per RBAC policy
         if current_user['role'] == 'admin':
-            print(f"[INVENTORY REPORT] Admin user attempted to access report - blocked by RBAC")
-            raise HTTPException(status_code=403, detail="Admins cannot access reports. Use User Management.")
-        
-        target_store_id = current_user['store_id']
-        if not target_store_id:
-            print(f"[INVENTORY REPORT] User has no store assigned")
-            raise HTTPException(status_code=400, detail="No store assigned to user")
+            if not store_id:
+                raise HTTPException(status_code=400, detail="store_id is required for admins")
+            target_store_id = store_id
+        else:
+            target_store_id = current_user['store_id']
+            if not target_store_id:
+                print(f"[INVENTORY REPORT] User has no store assigned")
+                raise HTTPException(status_code=400, detail="No store assigned to user")
         
         import pandas as pd
         import io

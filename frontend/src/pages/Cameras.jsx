@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Plus, Trash2, Video, VideoOff, RefreshCw, Maximize2, X, Download } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -73,8 +74,9 @@ const LiveStatsPanel = ({ camId, features }) => {
                                 <div className="flex gap-1">
                                     {st.is_using_mobile && <span className="px-1 bg-red-500/80 text-white rounded text-[9px]">PHONE</span>}
                                     {st.is_sleeping && <span className="px-1 bg-orange-500/80 text-white rounded text-[9px]">SLEEP</span>}
-                                    {!st.is_active && !st.is_sleeping && !st.is_using_mobile && <span className="px-1 bg-gray-600 text-gray-300 rounded text-[9px]">IDLE</span>}
-                                    {st.is_active && <span className="px-1 bg-green-500/80 text-white rounded text-[9px]">ACTIVE</span>}
+                                    {st.is_talking && <span className="px-1 bg-blue-500/80 text-white rounded text-[9px]">TALKING</span>}
+                                    {st.is_idle && !st.is_sleeping && <span className="px-1 bg-gray-600 text-gray-300 rounded text-[9px]">IDLE</span>}
+                                    {st.is_active && !st.is_using_mobile && <span className="px-1 bg-green-500/80 text-white rounded text-[9px]">ACTIVE</span>}
                                 </div>
                             </div>
                         ))}
@@ -129,6 +131,19 @@ const Cameras = () => {
     const [expandedCam, setExpandedCam] = useState(null);
     const [loading, setLoading] = useState(true);
     const { token } = useAuth();
+    const location = useLocation();
+
+    // Effect to handle opening a specific camera from another page (e.g. Dashboard alerts)
+    useEffect(() => {
+        if (cameras.length > 0 && location.state?.expandCameraId) {
+            const camToExpand = cameras.find(c => c.id === location.state.expandCameraId);
+            if (camToExpand) {
+                setExpandedCam(camToExpand);
+                // Clear the state so refreshing doesn't keep opening it
+                window.history.replaceState({}, document.title);
+            }
+        }
+    }, [cameras, location.state]);
 
     useEffect(() => {
         fetchCameras();
