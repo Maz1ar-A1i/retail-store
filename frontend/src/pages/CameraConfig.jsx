@@ -20,9 +20,9 @@ const CameraConfig = () => {
         { id: 'traffic_zone_in', label: 'Visitors Foot Fall - IN Zone', color: 'green' },
         { id: 'traffic_zone_out', label: 'Visitors Foot Fall - OUT Zone', color: 'red' },
         { id: 'cash_zone', label: 'Customers at Counter Zone', color: 'green' },
-        { id: 'queue_zone', label: 'Queue Area', color: 'orange' },
         { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' },
-        { id: 'staff_count', label: 'Staff Count Limit Zone', color: 'orange' }
+        { id: 'staff_count', label: 'Staff Count Limit Zone', color: 'orange' },
+        { id: 'staff_monitoring', label: 'Staff Monitoring Zone', color: 'purple' }
     ];
     const [zoneType, setZoneType] = useState('restricted');
 
@@ -223,7 +223,8 @@ const CameraConfig = () => {
             'yellow': 'rgba(255, 255, 0, 0.2)',
             'green': 'rgba(0, 255, 0, 0.2)',
             'orange': 'rgba(255, 165, 0, 0.2)',
-            'blue': 'rgba(0, 0, 255, 0.2)'
+            'blue': 'rgba(0, 0, 255, 0.2)',
+            'purple': 'rgba(128, 0, 128, 0.2)'
         };
         return map[color] || 'rgba(255, 255, 255, 0.2)';
     };
