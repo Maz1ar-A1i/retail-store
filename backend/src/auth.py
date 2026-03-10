@@ -31,7 +31,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=15)
+        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
@@ -42,12 +42,15 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    username = None
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
+        username = payload.get("sub")
         if username is None:
+            print(f"DEBUG AUTH: JWT decoded but no 'sub' (username is None). Token summary: {token[:10]}...")
             raise credentials_exception
-    except JWTError:
+    except JWTError as e:
+        print(f"DEBUG AUTH: JWTError decoding token: {str(e)}. Token received: '{token[:30]}...' (length: {len(token) if token else 0})")
         raise credentials_exception
     
     db = DatabaseManager() # Ideally dependency injection, but creating new conn is okay for now
@@ -55,6 +58,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme)):
     db.close()
     
     if user is None:
+        print(f"DEBUG AUTH: DB lookup failed for user '{username}'.")
         raise credentials_exception
     return user
 

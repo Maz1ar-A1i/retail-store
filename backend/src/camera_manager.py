@@ -74,7 +74,8 @@ class CameraSetup:
         if self.stream:
              self.stream.stop()
         # Wait for thread? Usually daemon threads die, but for proper cleanup:
-        # self.thread.join(timeout=1.0)
+        if hasattr(self, 'thread') and self.thread.is_alive():
+             self.thread.join(timeout=2.0)
         print(f"[CameraManager] Stopped Camera {self.cam_id}: {self.name}")
 
     def get_display_frame(self):

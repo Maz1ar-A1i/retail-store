@@ -1,13 +1,19 @@
 print("DEBUG: Server script started")
 import cv2
+import sys
+import os
 import threading
+from pathlib import Path
 from fastapi import FastAPI, Response, HTTPException, Query, Depends, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 import time
+import asyncio
 from typing import List, Optional
+from fastapi import FastAPI, Response, HTTPException, Query, Depends, status, Request
 
 # Core
 from src import config
@@ -16,6 +22,41 @@ from src.camera_manager import CameraManager
 from src.auth import get_current_user, create_access_token, verify_password, get_password_hash
 
 from contextlib import asynccontextmanager
+
+# ---------------------------------------------------------------------------
+# Robust base directory resolution for both dev and Nuitka onefile mode.
+#
+# Nuitka --onefile extracts payload to a TEMP directory at runtime.
+# Inside that temp dir, __file__ = "<temp>/src/server.py"
+# So data files land at "<temp>/frontend/dist/" and "<temp>/yolov8n.pt" etc.
+#
+# We search multiple candidate base dirs and pick the first one that actually
+# has frontend/dist/index.html in it.
+# ---------------------------------------------------------------------------
+def _find_base_dir() -> Path:
+    _script = Path(__file__).resolve()   # .../src/server.py (temp OR dev)
+    candidates = [
+        _script.parent,                  # compiled: <temp>/  (Nuitka puts __file__ here directly)
+        _script.parent.parent,           # dev: backend/  | compiled: one level up
+        _script.parent.parent.parent,    # dev: project root
+        Path(sys.argv[0]).resolve().parent,  # next to the .exe
+        Path(os.getcwd()),               # current working directory
+    ]
+    for c in candidates:
+        if (c / "frontend" / "dist" / "index.html").exists():
+            print(f"DEBUG: Found frontend at: {c}")
+            return c
+    # Fallback — return the most likely candidate and let the warning fire
+    fallback = _script.parent
+    print(f"DEBUG: frontend/dist not found in any candidate. Fallback: {fallback}")
+    print(f"DEBUG: Searched: {[str(c) for c in candidates]}")
+    return fallback
+
+_BASE_DIR = _find_base_dir()
+FRONTEND_DIST = _BASE_DIR / "frontend" / "dist"
+print(f"DEBUG: Base dir = {_BASE_DIR}")
+print(f"DEBUG: Frontend dist = {FRONTEND_DIST}  (exists={FRONTEND_DIST.exists()})")
+
 
 # Global State - initialized during startup
 manager = None
@@ -45,6 +86,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Mount static assets (CSS, JS, images) — this is a StaticFiles mount,
+# NOT a route, so it doesn't interfere with GET route matching.
+# The SPA catch-all GET routes are registered at the BOTTOM of this file,
+# AFTER all API routes, so API routes always take priority.
+# ---------------------------------------------------------------------------
+if FRONTEND_DIST.exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+else:
+    print(f"[WARNING] Frontend dist not found at {FRONTEND_DIST}. Frontend will NOT be served.")
+    print("          Run: cd frontend && npm run build   before compiling with Nuitka.")
 
 # --- Pydantic Models ---
 class CameraInput(BaseModel):
@@ -623,27 +676,32 @@ def get_conversion_rate_analytics(current_user: dict = Depends(get_current_user)
     return manager.db.get_conversion_rate_analytics(store_id=store_id, days=7)
 
 
-def generate_frames(cam_id):
+async def generate_frames(cam_id, request: Request):
     while True:
+        if await request.is_disconnected():
+            break
+
         frame = manager.get_frame(cam_id)
         if frame is None:
-            time.sleep(0.01)
+            await asyncio.sleep(0.1) # Yield to event loop, wait for camera initialization
             continue # Skip invalid frames instead of yielding empty content which might break client
             
         try:
-            ret, buffer = cv2.imencode('.jpg', frame)
+            loop = asyncio.get_running_loop()
+            # Offload heavy CPU bound image compression to the AnyIO threadpool
+            ret, buffer = await loop.run_in_executor(None, cv2.imencode, '.jpg', frame)
             if ret:
                 frame_bytes = buffer.tobytes()
                 yield (b'--frame\r\n'
                        b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
         except Exception as e:
             print(f"Error encoding frame for cam {cam_id}: {e}")
-            time.sleep(0.1)
+            await asyncio.sleep(0.1)
 
-        time.sleep(0.033) # 30 FPS cap
+        await asyncio.sleep(0.033) # 30 FPS cap
 
 @app.get("/video_feed")
-def video_feed(id: int = Query(..., description="Camera ID"), token: str = Query(None)):
+async def video_feed(request: Request, id: int = Query(..., description="Camera ID"), token: str = Query(None)):
     # Video feed authentication via Query param (browsers don't support headers for img src)
     if not token:
         # fallback or unauthorized
@@ -658,7 +716,7 @@ def video_feed(id: int = Query(..., description="Camera ID"), token: str = Query
     # Ideally validate user has access to this camera
     # Skipping full validation for performance on video feed, but could be added easily.
     
-    return StreamingResponse(generate_frames(id), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(generate_frames(id, request), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
 @app.get("/report/csv")
@@ -1136,8 +1194,169 @@ def export_inventory_report(store_id: int = Query(None), current_user: dict = De
         raise HTTPException(status_code=500, detail=f"Failed to generate inventory report: {str(e)}")
 
 
+# ---------------------------------------------------------------------------
+# RTSP Chatbot Endpoint — LLM-powered RTSP URL Generation
+# ---------------------------------------------------------------------------
+
+class RtspChatMessage(BaseModel):
+    role: str  # "user" | "assistant" | "system"
+    content: str
+
+class RtspChatRequest(BaseModel):
+    messages: List[RtspChatMessage]
+
+RTSP_SYSTEM_PROMPT = """You are an RTSP URL Generation Assistant for IP cameras. 
+Your job is to collect the following 5 pieces of information from the user, ONE at a time, in this order:
+1. IP Address (e.g., 192.168.1.100)
+2. Username (e.g., admin)
+3. Password
+4. Port (common defaults: 554 for RTSP, 8554 for some cameras)
+5. Camera Manufacturer / Brand (e.g., Hikvision, Dahua, Axis, Reolink, Amcrest, Uniview, Hanwha, Generic ONVIF)
+
+After you have ALL 5 pieces of information confirmed by the user, generate the correct RTSP URL based on the manufacturer:
+
+- Hikvision: rtsp://<user>:<pass>@<ip>:<port>/Streaming/Channels/101
+- Dahua: rtsp://<user>:<pass>@<ip>:<port>/cam/realmonitor?channel=1&subtype=0
+- Axis: rtsp://<user>:<pass>@<ip>:<port>/axis-media/media.amp
+- Reolink: rtsp://<user>:<pass>@<ip>:<port>/h264Preview_01_main
+- Amcrest: rtsp://<user>:<pass>@<ip>:<port>/cam/realmonitor?channel=1&subtype=0
+- Uniview (UNV): rtsp://<user>:<pass>@<ip>:<port>/unicast/c1/s0/live
+- Hanwha (Samsung): rtsp://<user>:<pass>@<ip>:<port>/profile1/media.smp
+- Generic ONVIF / Other: rtsp://<user>:<pass>@<ip>:<port>/stream1
+
+Once you have the RTSP URL ready, respond in this EXACT JSON format (nothing else after it):
+{"reply": "Here is your RTSP URL: rtsp://...", "rtsp_url": "rtsp://..."}
+
+During the collection phase (not yet generated), respond ONLY with plain text questions, not JSON.
+Be friendly, concise, and helpful. If the user gives multiple fields at once, accept them all.
+"""
+
+@app.post("/rtsp/chat")
+async def rtsp_chat(
+    request: RtspChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    LLM-powered chatbot endpoint to guide users through RTSP URL generation.
+    Collects IP, Username, Password, Port, and Manufacturer then returns RTSP URL.
+    """
+    import os
+    import json as _json
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError:
+        raise HTTPException(status_code=500, detail="google-genai package not installed. Run: pip install google-genai")
+
+    # The user provided a Gemini API Key to bypass OpenAI quota issues
+    api_key = os.environ.get("GEMINI_API_KEY", "AIzaSyAgai79WPKTNQ0vp0z4eDiY_m8waNujVTA")
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+    client = genai.Client(api_key=api_key)
+
+    # Convert the messages into Gemini SDK format
+    # The SDK expects a list of types.Content objects and STRICLY alternating roles (user -> model)
+    contents = []
+    
+    # First extract and map roles
+    raw_history = []
+    for msg in request.messages:
+        role = "model" if msg.role == "assistant" else "user"
+        if msg.role != "system":
+            raw_history.append({"role": role, "text": msg.content})
+            
+    # Now collapse consecutive messages of the same role
+    collapsed = []
+    for msg in raw_history:
+        if not collapsed:
+            collapsed.append(msg)
+        elif collapsed[-1]["role"] == msg["role"]:
+            # Append text to previous message of the same role
+            collapsed[-1]["text"] += "\n" + msg["text"]
+        else:
+            collapsed.append(msg)
+            
+    # Gemini requires the FIRST message to be a user message. Remove leading 'model' messages.
+    while collapsed and collapsed[0]["role"] == "model":
+        collapsed.pop(0)
+
+    # Gemini requires the LAST message to be a user message (so it can generate the 'model' reply).
+    while collapsed and collapsed[-1]["role"] == "model":
+        collapsed.pop(-1)
+
+    # Finally convert to types.Content
+    for msg in collapsed:
+        contents.append(
+            types.Content(role=msg["role"], parts=[types.Part.from_text(text=msg["text"])])
+        )
+
+    try:
+        response = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=RTSP_SYSTEM_PROMPT,
+                temperature=0.2,
+                max_output_tokens=512,
+            )
+        )
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=502, detail=f"LLM API error: {str(e)}")
+
+    raw_reply = response.text.strip() if response.text else ""
+
+    # Try to parse JSON response (when RTSP URL is ready)
+    rtsp_url = None
+    reply_text = raw_reply
+    try:
+        # LLM may wrap JSON in markdown code blocks
+        cleaned = raw_reply
+        if "```" in cleaned:
+            cleaned = cleaned.split("```")[1]
+            if cleaned.startswith("json"):
+                cleaned = cleaned[4:]
+        parsed = _json.loads(cleaned.strip())
+        if isinstance(parsed, dict) and "rtsp_url" in parsed:
+            rtsp_url = parsed.get("rtsp_url")
+            reply_text = parsed.get("reply", raw_reply)
+    except Exception:
+        pass  # Not JSON yet — still collecting info
+
+    return {"reply": reply_text, "rtsp_url": rtsp_url}
+
+
+# ---------------------------------------------------------------------------
+# SPA catch-all — registered LAST so all real API routes take priority.
+# Serves index.html for any path that didn't match an API route above.
+# ---------------------------------------------------------------------------
+if FRONTEND_DIST.exists():
+    @app.get("/", include_in_schema=False)
+    async def serve_root():
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+        )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        """Catch-all SPA handler — only reached if no API route matched."""
+        # Don't cache the SPA entry point so it always gets the latest JS bundles.
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"}
+        )
+
+
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+    
     import uvicorn
+    import webbrowser
+    import threading
+
     # Create Default Admin if None (quick seed)
     db = DatabaseManager()
     db.create_tables() # Ensure tables exist before checking users
@@ -1146,5 +1365,13 @@ if __name__ == "__main__":
         hashed = get_password_hash("admin123")
         db.create_user("admin", hashed, "admin")
     db.close()
-    
+
+    # Auto-open browser after a short delay so uvicorn has time to start
+    def _open_browser():
+        import time as _time
+        _time.sleep(2.5)
+        webbrowser.open("http://localhost:8000")
+    threading.Thread(target=_open_browser, daemon=True).start()
+
+    print("Starting server at http://localhost:8000 ...")
     uvicorn.run(app, host="0.0.0.0", port=8000)

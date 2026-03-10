@@ -75,8 +75,8 @@ class OccupancyMonitor:
                 if z_item["violation_start"] == 0:
                     z_item["violation_start"] = current_time
                 
-                # If they've been violating the rule for >3 seconds (prevent flicker noise)
-                if current_time - z_item["violation_start"] > 3:
+                # If they've been violating the rule for >30 minutes (1800 seconds)
+                if current_time - z_item["violation_start"] > 1800:
                     # Alert Cooldown Check
                     if current_time - self.last_violation_alert > self.violation_cooldown:
                         msg = f"Staff Count violation in '{name}'! Expected: {expected}, Found: {current_occupancy}"
