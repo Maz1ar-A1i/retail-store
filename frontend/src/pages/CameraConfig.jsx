@@ -90,6 +90,25 @@ const CameraConfig = () => {
     };
 
     const handleSaveCamera = async () => {
+        // Validation
+        if (!camForm.name || camForm.name.trim() === '') {
+            return alert("Camera Name is required.");
+        }
+        if (!camForm.source || camForm.source.trim() === '') {
+            return alert("Camera Source (URL) is required.");
+        }
+
+        // Uniqueness check
+        const isDuplicate = cameras.some(cam => {
+            if (selectedCamId && cam.id === selectedCamId) return false;
+            return cam.name.toLowerCase() === camForm.name.trim().toLowerCase() ||
+                cam.source.toLowerCase() === camForm.source.trim().toLowerCase();
+        });
+
+        if (isDuplicate) {
+            return alert("A camera with this name or source already exists.");
+        }
+
         const method = selectedCamId ? 'PUT' : 'POST';
         const url = selectedCamId ? `${API_Base}/cameras/${selectedCamId}` : `${API_Base}/cameras`;
 

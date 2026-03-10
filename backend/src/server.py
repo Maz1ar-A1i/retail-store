@@ -372,6 +372,21 @@ def add_camera(cam: CameraInput, current_user: dict = Depends(get_current_user))
     target_store_id = current_user['store_id']
     if not target_store_id:
          raise HTTPException(status_code=400, detail="User has no store assigned")
+         
+    # VALIDATION
+    if not cam.name or not str(cam.name).strip():
+        raise HTTPException(status_code=400, detail="Camera name cannot be blank")
+    
+    if not cam.source or not str(cam.source).strip():
+        raise HTTPException(status_code=400, detail="Camera source cannot be blank")
+        
+    # Check uniqueness
+    existing_cameras = manager.db.get_cameras(store_id=target_store_id)
+    for existing in existing_cameras:
+        if existing['name'].strip().lower() == cam.name.strip().lower():
+            raise HTTPException(status_code=400, detail="A camera with this name already exists")
+        if existing['source'].strip().lower() == cam.source.strip().lower():
+            raise HTTPException(status_code=400, detail="A camera with this source already exists")
     
     # Process features
     features_list = cam.features
@@ -393,6 +408,22 @@ def update_camera(cam_id: int, cam_input: CameraInput, current_user: dict = Depe
     target_store_id = current_user['store_id']
     if not target_store_id:
          raise HTTPException(status_code=400, detail="User has no store assigned")
+         
+    # VALIDATION
+    if not cam_input.name or not str(cam_input.name).strip():
+        raise HTTPException(status_code=400, detail="Camera name cannot be blank")
+    
+    if not cam_input.source or not str(cam_input.source).strip():
+        raise HTTPException(status_code=400, detail="Camera source cannot be blank")
+        
+    # Check uniqueness
+    existing_cameras = manager.db.get_cameras(store_id=target_store_id)
+    for existing in existing_cameras:
+        if existing['id'] != cam_id:
+            if existing['name'].strip().lower() == cam_input.name.strip().lower():
+                raise HTTPException(status_code=400, detail="A camera with this name already exists")
+            if existing['source'].strip().lower() == cam_input.source.strip().lower():
+                raise HTTPException(status_code=400, detail="A camera with this source already exists")
          
     # Verification of ownership
     existing_cam = manager.db.get_camera(cam_id)
