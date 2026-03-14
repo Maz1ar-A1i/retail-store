@@ -26,20 +26,38 @@ class Zone:
     def check_tracks(self, tracks):
         """
         Check which tracks are inside the zone and count new entries.
-        tracks: list of (track_id, center_x, center_y)
+        tracks: list of (track_id, x1, y1, x2, y2)
         """
         frame_tracks = set()
         
-        for tid, cx, cy in tracks:
-            # Check if point is inside polygon
-            # measureDist=False returns +1 (inside), -1 (outside), 0 (edge)
-            result = cv2.pointPolygonTest(self.polygon, (cx, cy), False)
+        for tid, x1, y1, x2, y2 in tracks:
+            poly_pts = self.polygon
             
-            if result >= 0:  # Inside or on edge
+            # 1. Check if any polygon vertex is inside the bounding box
+            poly_in_box = np.any((poly_pts[:, 0] >= x1) & (poly_pts[:, 0] <= x2) & 
+                                 (poly_pts[:, 1] >= y1) & (poly_pts[:, 1] <= y2))
+            
+            is_in = False
+            if poly_in_box:
+                is_in = True
+            else:
+                # 2. Check if characteristic points of bounding box are in the polygon
+                pts = [
+                    (x1, y1), (x2, y1), (x2, y2), (x1, y2),
+                    ((x1+x2)/2, y1), ((x1+x2)/2, y2), (x1, (y1+y2)/2), (x2, (y1+y2)/2),
+                    ((x1+x2)/2, (y1+y2)/2)
+                ]
+                for p in pts:
+                    if cv2.pointPolygonTest(self.polygon, (float(p[0]), float(p[1])), False) >= 0:
+                        is_in = True
+                        break
+            
+            if is_in:
                 frame_tracks.add(tid)
                 # If this track was NOT previously inside, increment count
                 if tid not in self.current_tracks:
                     self.count += 1
+
                     # Log to database
                     if self.db and self.cam_id and self.db_zone_id:
                         try:
@@ -57,7 +75,7 @@ class TrafficMonitor:
     Handles Use Case 1 (Footfall) and 4 (Peak Hours).
     Now supports both line-based and zone-based counting.
     """
-    def __init__(self, db: DatabaseManager, zones: list, cam_id=None, model=None):
+    def __init__(self, db: DatabaseManager, zones: list = [], cam_id=None, model=None):
         self.db = db
         self.cam_id = cam_id
         self.line_zone = None
@@ -133,23 +151,17 @@ class TrafficMonitor:
             line_in = int(self.line_zone.in_count)
             line_out = int(self.line_zone.out_count)
         
-        # Zone-based counting with YOLO tracking
-        if self.polygon_zones and self.model and frame is not None:
+        # Zone-based counting
+        if self.polygon_zones:
             try:
-                # Track objects
-                results = self.model.track(frame, persist=True, verbose=False, classes=[0], tracker="botsort.yaml")
-                
                 current_tracks = []
                 
-                if results and results[0].boxes and results[0].boxes.id is not None:
-                    boxes = results[0].boxes.xyxy.cpu().numpy()
-                    track_ids = results[0].boxes.id.int().cpu().tolist()
-                    
-                    for box, track_id in zip(boxes, track_ids):
-                        x1, y1, x2, y2 = box
-                        cx = int((x1 + x2) / 2)
-                        cy = int((y1 + y2) / 2)
-                        current_tracks.append((track_id, cx, cy))
+                if detections.tracker_id is not None:
+                    for i in range(len(detections)):
+                        if detections.class_id[i] == 0: # Person only
+                            x1, y1, x2, y2 = detections.xyxy[i]
+                            track_id = detections.tracker_id[i]
+                            current_tracks.append((track_id, x1, y1, x2, y2))
                 
                 # Update all zones
                 for zone in self.polygon_zones:
@@ -160,7 +172,7 @@ class TrafficMonitor:
                         zone_out += zone.count
             
             except Exception as e:
-                print(f"Error in zone-based tracking: {e}")
+                print(f"Error in zone-based counting: {e}")
         
         # Return combined counts
         total_in = line_in + zone_in
@@ -177,16 +189,18 @@ class TrafficMonitor:
             self.annotator.annotate(frame=frame, line_counter=self.line_zone)
         
         # Annotate polygon zones
-        for zone in self.polygon_zones:
-            # Create semi-transparent overlay for fill
+        if self.polygon_zones:
+            # Create semi-transparent overlay ONCE for all zones
             overlay = frame.copy()
-            
-            # Fill polygon with semi-transparent color
-            fill_color = (0, 200, 0) if zone.type == 'in' else (0, 0, 200)  # BGR format
-            cv2.fillPoly(overlay, [zone.polygon], fill_color)
+            for zone in self.polygon_zones:
+                # Fill polygon with semi-transparent color
+                fill_color = (0, 200, 0) if zone.type == 'in' else (0, 0, 200)  # BGR format
+                cv2.fillPoly(overlay, [zone.polygon], fill_color)
             
             # Blend overlay with original frame (30% opacity)
             cv2.addWeighted(overlay, 0.3, frame, 0.7, 0, frame)
+
+        for zone in self.polygon_zones:
             
             # Draw polygon outline
             cv2.polylines(frame, [zone.polygon], True, zone.color, 3)

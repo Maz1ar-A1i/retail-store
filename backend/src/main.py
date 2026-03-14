@@ -11,7 +11,7 @@ from src.database import DatabaseManager
 # Modules
 from src.modules.traffic import TrafficMonitor
 from src.modules.sales import SalesMonitor
-from src.modules.inventory import InventoryMonitor
+from src.modules.inventory import PlacedBasePresenceMonitor
 from src.modules.security import SecurityMonitor
 from src.modules.employee import EmployeeMonitor
 from src.modules.reporting import ReportingMonitor
@@ -34,7 +34,7 @@ def main():
     print("[DetCount] Initializing Analytics Modules...")
     module_traffic = TrafficMonitor(db)
     module_sales = SalesMonitor(db)
-    module_inventory = InventoryMonitor(db)
+    module_inventory = PlacedBasePresenceMonitor(db)
     module_security = SecurityMonitor(db)
     module_employee = EmployeeMonitor(db)
     module_reporting = ReportingMonitor(db)
@@ -61,8 +61,9 @@ def main():
         results = model.track(frame, persist=True, verbose=False, conf=0.3)[0]
         detections = sv.Detections.from_ultralytics(results)
         if detections.tracker_id is None:
-            # Handle case where tracker_id is None by passing empty lists/arrays
-            detections.tracker_id = []
+            # Handle case where tracker_id is None by creating dummy IDs
+            import numpy as np
+            detections.tracker_id = np.full(len(detections), -1, dtype=int)
             
         # Extract specific classes (Phone - ID 67 in COCO)
         # Note: 'detections' from ultralytics usually contains all classes unless filtered.

@@ -14,6 +14,29 @@ import time
 import asyncio
 from typing import List, Optional
 from fastapi import FastAPI, Response, HTTPException, Query, Depends, status, Request
+import sys
+import traceback
+
+# GLOBAL EXCEPTION HANDLING to log crashes before process termination
+def _global_exception_handler(exctype, value, tb):
+    with open("crash.log", "a") as f:
+        f.write(f"\n--- CRASH LOG {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+        traceback.print_exception(exctype, value, tb, file=f)
+    # Default behavior
+    sys.__excepthook__(exctype, value, tb)
+
+sys.excepthook = _global_exception_handler
+
+# For Threads
+import threading
+def _thread_exception_handler(args):
+    with open("crash.log", "a") as f:
+        f.write(f"\n--- THREAD CRASH LOG {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+        traceback.print_exception(args.exc_type, args.exc_value, args.exc_traceback, file=f)
+    # Default behavior
+    print(f"Thread Error: {args.exc_value}", file=sys.stderr)
+
+threading.excepthook = _thread_exception_handler
 
 # Core
 from src import config
@@ -373,6 +396,11 @@ def add_camera(cam: CameraInput, current_user: dict = Depends(get_current_user))
     if not target_store_id:
          raise HTTPException(status_code=400, detail="User has no store assigned")
          
+    # Camera Limit: Max 4
+    active_cameras = manager.db.get_cameras(store_id=target_store_id)
+    if len(active_cameras) >= 4:
+        raise HTTPException(status_code=400, detail="Camera limit reached. Maximum 4 cameras allowed per store.")
+
     # VALIDATION
     if not cam.name or not str(cam.name).strip():
         raise HTTPException(status_code=400, detail="Camera name cannot be blank")
@@ -458,9 +486,11 @@ def update_camera(cam_id: int, cam_input: CameraInput, current_user: dict = Depe
             manager.cameras[cam_id].start_time = cam_input.start_time
             manager.cameras[cam_id].end_time = cam_input.end_time
             
-            # Restart camera to pick up updated features like tracking modules
-            manager.stop_camera(cam_id)
-            manager.start_camera(cam_id)
+        # Restart camera outside the lock to pick up updated features
+        # This prevents a deadlock where stop() waits for join() while join() waits for lock
+        print(f"[API] Update complete. Restarting camera {cam_id}...")
+        manager.stop_camera(cam_id)
+        manager.start_camera(cam_id)
 
     return {"status": "success", "message": "Camera updated"}
 
@@ -810,10 +840,10 @@ def export_csv_report(store_id: int = Query(None), current_user: dict = Depends(
         headers={"Content-Disposition": f"attachment; filename=detcount_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"}
     )
 
-@app.get("/cameras/{cam_id}/reports/category_performance")
-def export_category_performance_report(cam_id: int, current_user: dict = Depends(get_current_user)):
+@app.get("/cameras/{cam_id}/reports/placed_base_presence")
+def export_placed_base_presence_report(cam_id: int, current_user: dict = Depends(get_current_user)):
     """
-    Exports separate CSV for Category Performance (Inventory)
+    Exports separate CSV for Placed Base Presence (Inventory)
     """
     # Check access
     cam_setup = manager.cameras.get(cam_id)
@@ -835,7 +865,7 @@ def export_category_performance_report(cam_id: int, current_user: dict = Depends
     writer = csv.writer(output)
     
     # Header
-    writer.writerow(["Category Performance Report"])
+    writer.writerow(["Placed Base Presence Report"])
     writer.writerow(["Generated At", time.strftime("%Y-%m-%d %H:%M:%S")])
     writer.writerow(["Camera ID", cam_id])
     writer.writerow(["Camera Name", cam_setup.name])
@@ -859,7 +889,7 @@ def export_category_performance_report(cam_id: int, current_user: dict = Depends
             
     output.seek(0)
     
-    filename = f"category_performance_{cam_id}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    filename = f"placed_base_presence_{cam_id}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
@@ -875,7 +905,7 @@ def export_category_performance_report(cam_id: int, current_user: dict = Depends
 @app.get("/analytics/inventory/report")
 def export_inventory_report_summary(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     """
-    Exports "Category Performance Report" as Excel.
+    Exports "Placed Base Presence Report" as Excel.
     Scope: All active cameras with 'inventory' feature for the current store.
     """
     if current_user['role'] == 'admin':
@@ -904,19 +934,19 @@ def export_inventory_report_summary(store_id: int = Query(None), current_user: d
         })
 
     if not rows:
-        df = pd.DataFrame({"Message": ["No category performance data available for this store."]})
+        df = pd.DataFrame({"Message": ["No placed base presence data available for this store."]})
     else:
         df = pd.DataFrame(rows)
 
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
-        df.to_excel(writer, sheet_name='Category Performance', index=False)
+        df.to_excel(writer, sheet_name='Placed Base Presence', index=False)
         
     output.seek(0)
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+        headers={"Content-Disposition": f"attachment; filename=placed_base_presence_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
     )
         
 @app.get("/analytics/counter/report")
@@ -1120,7 +1150,7 @@ def export_footfall_report(store_id: int = Query(None), current_user: dict = Dep
 @app.get("/analytics/inventory/report")
 def export_inventory_report(store_id: int = Query(None), current_user: dict = Depends(get_current_user)):
     """
-    Exports "Category Performance Report" as Excel.
+    Exports "Placed Base Presence Report" as Excel.
     Scope: All cameras with 'inventory' feature.
     Structure: Tabs per Zone.
     """
@@ -1200,9 +1230,9 @@ def export_inventory_report(store_id: int = Query(None), current_user: dict = De
                 print(f"[INVENTORY REPORT] No inventory data found. Cameras with inventory feature: {cameras_with_inventory}")
                 # Provide informative message
                 if cameras_with_inventory == 0:
-                    message = "No cameras with 'Category Performance Analytics' feature are currently active."
+                    message = "No cameras with 'Placed Base Presence Analytics' feature are currently active."
                 else:
-                    message = "No category performance data available yet. Cameras are active but no zone activity has been recorded."
+                    message = "No placed base presence data available yet. Cameras are active but no zone activity has been recorded."
                 
                 pd.DataFrame({"Info": [message]}).to_excel(writer, sheet_name="Info", index=False)
     
@@ -1213,7 +1243,7 @@ def export_inventory_report(store_id: int = Query(None), current_user: dict = De
         return StreamingResponse(
             iter([output.getvalue()]),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f"attachment; filename=category_performance_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
+            headers={"Content-Disposition": f"attachment; filename=placed_base_presence_report_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"}
         )
     except HTTPException:
         # Re-raise HTTP exceptions as-is

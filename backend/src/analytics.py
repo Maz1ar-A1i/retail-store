@@ -18,10 +18,10 @@ class AnalyticsEngine:
 
         # 2. Zones
         self.zones = {
-            "Cash Counter": sv.PolygonZone(polygon=config.ZONE_CASH_COUNTER, triggering_anchors=[sv.Position.CENTER]),
-            "Queue": sv.PolygonZone(polygon=config.ZONE_QUEUE, triggering_anchors=[sv.Position.CENTER]),
-            "Product A": sv.PolygonZone(polygon=config.ZONE_PRODUCT_A, triggering_anchors=[sv.Position.BOTTOM_CENTER]),
-            "Restricted": sv.PolygonZone(polygon=config.ZONE_RESTRICTED, triggering_anchors=[sv.Position.CENTER])
+            "Cash Counter": sv.PolygonZone(polygon=config.ZONE_CASH_COUNTER, triggering_anchors=[sv.Position.INTERSECT]),
+            "Queue": sv.PolygonZone(polygon=config.ZONE_QUEUE, triggering_anchors=[sv.Position.INTERSECT]) if hasattr(config, "ZONE_QUEUE") else sv.PolygonZone(polygon=config.ZONE_CASH_COUNTER, triggering_anchors=[sv.Position.INTERSECT]),
+            "Product A": sv.PolygonZone(polygon=config.ZONE_PRODUCT_A, triggering_anchors=[sv.Position.INTERSECT]),
+            "Restricted": sv.PolygonZone(polygon=config.ZONE_RESTRICTED, triggering_anchors=[sv.Position.INTERSECT])
         }
         
         self.zone_annotators = {

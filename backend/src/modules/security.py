@@ -8,7 +8,7 @@ class SecurityMonitor:
     """
     Handles Use Case 7 (No-Go), 8 (After Hours), 9 (Staff).
     """
-    def __init__(self, db: DatabaseManager, zones: list):
+    def __init__(self, db: DatabaseManager, zones: list = []):
         self.db = db
         self.set_zones(zones)
 

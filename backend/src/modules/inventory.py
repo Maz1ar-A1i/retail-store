@@ -8,15 +8,15 @@ from src.utils import supervision_stub as sv
 from .. import config
 from ..database import DatabaseManager
 
-class InventoryMonitor:
+class PlacedBasePresenceMonitor:
     """
-    Implements the "Category Performance" feature.
+    Implements the "Placed Base Presence" feature.
     Tracks customer behavior in defined zones:
     - Unique customers
     - Dwell time (min, max, avg, total)
     - CSV Export
     """
-    def __init__(self, db: DatabaseManager, zones: list):
+    def __init__(self, db: DatabaseManager, zones: list = []):
         self.db = db
         self.zones = []
         
@@ -26,7 +26,7 @@ class InventoryMonitor:
             if z['type'] == 'product_zone':
                 try:
                     poly = np.array(json.loads(z['points']), np.int32)
-                    zone_obj = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.BOTTOM_CENTER])
+                    zone_obj = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.TOP_CENTER])
                     annotator = sv.PolygonZoneAnnotator(
                         zone=zone_obj, color=sv.Color.from_hex('#0000FF'), 
                         thickness=2, text_thickness=1, text_scale=0.5
@@ -42,9 +42,9 @@ class InventoryMonitor:
                         "unique_visitors": set() # set of tracker_ids
                     })
                 except Exception as e:
-                    print(f"CategoryPerformance: Error parsing zone {z['name']}: {e}")
+                    print(f"PlacedBasePresence: Error parsing zone {z['name']}: {e}")
         
-        print(f"[InventoryMonitor] Initialized with {len(self.zones)} zones.")
+        print(f"[PlacedBasePresenceMonitor] Initialized with {len(self.zones)} zones.")
 
         self.last_export_time = time.time()
         self.export_interval = 60 # Save CSV every 60 seconds
@@ -52,7 +52,7 @@ class InventoryMonitor:
         # Ensure outputs directory exists
         self.output_dir = os.path.join(os.getcwd(), "outputs")
         os.makedirs(self.output_dir, exist_ok=True)
-        print(f"[InventoryMonitor] Output directory: {self.output_dir}")
+        print(f"[PlacedBasePresenceMonitor] Output directory: {self.output_dir}")
 
     def update(self, detections):
         """
@@ -72,7 +72,7 @@ class InventoryMonitor:
              self._debug_counter = 0
              
         if self._debug_counter % 100 == 0:
-             print(f"[InventoryMonitor] Processing {len(person_detections)} persons. Zones: {len(self.zones)}")
+             print(f"[PlacedBasePresenceMonitor] Processing {len(person_detections)} persons. Zones: {len(self.zones)}")
 
         current_time = time.time()
 
@@ -170,9 +170,9 @@ class InventoryMonitor:
         Exports metrics to CSV: zone_name, total_customers, total_time, min, max, avg
         """
         today_str = datetime.now().strftime("%Y-%m-%d")
-        filename = os.path.join(self.output_dir, f"category_performance_{today_str}.csv")
+        filename = os.path.join(self.output_dir, f"placed_base_presence_{today_str}.csv")
         
-        print(f"[InventoryMonitor] Attempting to export stats to {filename}...")
+        print(f"[PlacedBasePresenceMonitor] Attempting to export stats to {filename}...")
 
         # Aggregate data
         rows = []
@@ -209,10 +209,10 @@ class InventoryMonitor:
                 writer.writeheader()
                 for r in rows:
                     writer.writerow(r)
-            print(f"[InventoryMonitor] Export success: {filename}")
+            print(f"[PlacedBasePresenceMonitor] Export success: {filename}")
             
         except Exception as e:
-            print(f"[InventoryMonitor] Export failed: {e}")
+            print(f"[PlacedBasePresenceMonitor] Export failed: {e}")
             import traceback
             traceback.print_exc()
 

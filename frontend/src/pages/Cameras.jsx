@@ -33,7 +33,7 @@ const LiveStatsPanel = ({ camId, features }) => {
     }, [camId, token]);
 
     const handleDownloadReport = () => {
-        const url = `${API_Base}/cameras/${camId}/reports/category_performance?token=${token}`;
+        const url = `${API_Base}/cameras/${camId}/reports/placed_base_presence?token=${token}`;
         window.open(url, '_blank');
     };
 
@@ -87,7 +87,7 @@ const LiveStatsPanel = ({ camId, features }) => {
             {features.includes('inventory') && stats.inventory && (
                 <div className="bg-gray-800 p-3 rounded border border-green-900/30">
                     <div className="flex justify-between items-center mb-2">
-                        <h4 className="text-green-400 text-xs font-bold uppercase">Category Performance</h4>
+                        <h4 className="text-green-400 text-xs font-bold uppercase">Placed Base Presence</h4>
                         <button
                             onClick={handleDownloadReport}
                             className="p-1 hover:bg-gray-700 rounded text-green-400 hover:text-white transition"
@@ -234,7 +234,7 @@ const Cameras = () => {
                                                     const labels = {
                                                         traffic: 'Visitors Foot Fall',
                                                         sales: 'Customers at Counter',
-                                                        inventory: 'Category Perf.',
+                                                        inventory: 'Placed Base Pres.',
                                                         security: 'Prohibited Zone',
                                                         employee: 'Staff Monitoring'
                                                     };

@@ -98,7 +98,7 @@ const Dashboard = () => {
             filename = `counter_report_${new Date().toISOString()}.xlsx`;
         } else if (type === 'inventory') {
             endpoint = "/analytics/inventory/report";
-            filename = `category_performance_report_${new Date().toISOString()}.xlsx`;
+            filename = `placed_base_presence_report_${new Date().toISOString()}.xlsx`;
         } else if (type === 'footfall') {
             endpoint = "/analytics/footfall/report";
             filename = `footfall_report_${new Date().toISOString()}.csv`;
@@ -153,9 +153,9 @@ const Dashboard = () => {
                     <button
                         onClick={() => handleDownloadReport('inventory')}
                         className="flex items-center gap-2 px-3 py-2 bg-green-600 hover:bg-green-700 rounded-lg text-sm font-bold transition"
-                        title="Download Category Performance Report (.xlsx)"
+                        title="Download Placed Base Presence Report (.xlsx)"
                     >
-                        Category Report
+                        Placed Base Presence Report
                     </button>
                     <button
                         onClick={() => handleDownloadReport('footfall')}
@@ -327,7 +327,7 @@ const Dashboard = () => {
 
                 {/* Engagement Chart */}
                 <div className="lg:col-span-2 bg-gray-900 border border-gray-800 rounded-xl p-6">
-                    <h3 className="font-semibold mb-6">Category Performance Analytics</h3>
+                    <h3 className="font-semibold mb-6">Placed Base Presence Analytics</h3>
                     <div className="h-64">
                         <ResponsiveContainer width="100%" height="100%">
                             <BarChart data={chartData}>

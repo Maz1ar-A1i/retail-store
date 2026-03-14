@@ -21,7 +21,7 @@ const CameraConfig = () => {
         { id: 'traffic_zone_in', label: 'Visitors Foot Fall - IN Zone', color: 'green' },
         { id: 'traffic_zone_out', label: 'Visitors Foot Fall - OUT Zone', color: 'red' },
         { id: 'cash_zone', label: 'Customers at Counter Zone', color: 'green' },
-        { id: 'product_zone', label: 'Category Performance Zone', color: 'blue' },
+        { id: 'product_zone', label: 'Placed Base Presence Zone', color: 'blue' },
         { id: 'staff_count', label: 'Staff Count Limit Zone', color: 'orange' },
         { id: 'staff_monitoring', label: 'Staff Monitoring Zone', color: 'purple' }
     ];
@@ -333,7 +333,7 @@ const CameraConfig = () => {
                                     const labels = {
                                         traffic: 'Visitors Foot Fall',
                                         sales: 'Customers at Counter',
-                                        inventory: 'Category Performance',
+                                        inventory: 'Placed Base Presence',
                                         security: 'Prohibited Zone',
                                         employee: 'Staff Monitoring',
                                         staff_count: 'Staff Count'

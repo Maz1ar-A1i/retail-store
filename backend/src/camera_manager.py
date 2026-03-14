@@ -14,35 +14,72 @@ YOLO = None
 # Modules
 from src.modules.traffic import TrafficMonitor
 from src.modules.sales import SalesMonitor
-from src.modules.inventory import InventoryMonitor
+from src.modules.inventory import PlacedBasePresenceMonitor
 from src.modules.security import SecurityMonitor
 from src.modules.employee import EmployeeMonitor
 from src.modules.occupancy import OccupancyMonitor
+
+class SharedStreamManager:
+    """
+    Manages and shares WebcamVideoStream instances based on their source.
+    Ensures only one OpenCV VideoCapture is opened per physical source.
+    """
+    def __init__(self):
+        self.streams = {} # source -> {"stream": WebcamVideoStream, "ref_count": int}
+        self.lock = threading.Lock()
+
+    def get_stream(self, source):
+        with self.lock:
+            if source in self.streams:
+                self.streams[source]["ref_count"] += 1
+                # print(f"[SharedStreamManager] Sharing stream for {source} (Ref Count: {self.streams[source]['ref_count']})")
+                return self.streams[source]["stream"]
+            
+            print(f"[SharedStreamManager] Creating NEW stream for {source}")
+            # Start new stream
+            stream = WebcamVideoStream(source).start()
+            self.streams[source] = {"stream": stream, "ref_count": 1}
+            return stream
+
+    def release_stream(self, source):
+        with self.lock:
+            if source in self.streams:
+                self.streams[source]["ref_count"] -= 1
+                # print(f"[SharedStreamManager] Released stream for {source} (Ref Count: {self.streams[source]['ref_count']})")
+                if self.streams[source]["ref_count"] <= 0:
+                    print(f"[SharedStreamManager] CRITICAL: Closing shared stream for {source}")
+                    self.streams[source]["stream"].stop()
+                    del self.streams[source]
 
 class CameraSetup:
     """
     Manages a single camera feed and its analytics modules.
     Decoupled Architecture:
-    - Video Thread (WebcamVideoStream): Grabs frames at max FPS.
+    - Video Thread (WebcamVideoStream): Grabs frames at max FPS (SHARED).
     - Analytics Thread (process_loop): Processes frames as fast as possible (or capped).
     - Display/API: Gets latest frame + latest stats immediately (non-blocking).
     """
-    def __init__(self, cam_id, name, source, model, features="", zones=[], store_id=None, db_manager=None):
+    def __init__(self, cam_id, name, source, model, stream_manager, model_lock=None, features="", zones=[], store_id=None, db_manager=None):
         self.cam_id = cam_id
         self.name = name
         self.source = source # kept as string/int from DB
         self.model = model
-        self.features = features.split(',') if features else []
+        self.model_lock = model_lock if model_lock else threading.Lock()
+        self.stream_manager = stream_manager
+        self.features = [f.strip() for f in features.split(',') if f.strip()] if features else []
         self.zones = zones # List of dicts {name, type, points}
         self.store_id = store_id
         
-        self.stream = None # The WebcamVideoStream instance
+        self.stream = None # The shared WebcamVideoStream instance
         self.is_running = False
         
         # State Protection
         self.lock = threading.Lock()
         self.latest_frame = None
-        self.latest_results = None # Store latest detection results/annotations here
+        self.latest_results = None 
+        
+        # PER-CAMERA TRACKER (Isolates tracking state for stability)
+        self.tracker = sv.ByteTrack()
         
         self.stats = {}
         self.alerts = []
@@ -50,82 +87,104 @@ class CameraSetup:
         # Use shared DatabaseManager to avoid locking issues
         self.db = db_manager if db_manager else DatabaseManager()
         
-        self.module_traffic = TrafficMonitor(self.db, self.zones, self.cam_id, model=self.model)
-        self.module_sales = SalesMonitor(self.db, self.zones, self.cam_id)
-        self.module_inventory = InventoryMonitor(self.db, self.zones)
-        self.module_security = SecurityMonitor(self.db, self.zones)
-        self.module_employee = EmployeeMonitor(self.db)
-        self.module_occupancy = OccupancyMonitor(self.db, self.zones)
+        # Initialize modules lazily based on features
+        self.module_traffic = TrafficMonitor(self.db, self.zones, self.cam_id, model=self.model) if 'traffic' in self.features else None
+        self.module_sales = SalesMonitor(self.db, self.zones, self.cam_id) if 'sales' in self.features else None
+        self.module_inventory = PlacedBasePresenceMonitor(self.db, self.zones) if 'inventory' in self.features else None
+        self.module_security = SecurityMonitor(self.db, self.zones) if 'security' in self.features else None
+        self.module_employee = EmployeeMonitor(self.db) if 'employee' in self.features else None
+        self.module_occupancy = OccupancyMonitor(self.db, self.zones) if 'staff_count' in self.features else None
     
     def start(self):
         if self.is_running: return
         self.is_running = True
         
-        # Start the video stream thread
-        self.stream = WebcamVideoStream(self.source).start()
+        # Get/Start the video stream via manager
+        self.stream = self.stream_manager.get_stream(self.source)
         
         # Start the analytics processing thread
         self.thread = threading.Thread(target=self.process_loop, daemon=True)
+        self.thread.name = f"CamServer-{self.cam_id}"
         self.thread.start()
         print(f"[CameraManager] Started Camera {self.cam_id}: {self.name} with features {self.features}")
 
     def stop(self):
+        if not self.is_running: return
+        print(f"[CameraManager] Stopping Camera {self.cam_id}...")
         self.is_running = False
+        
         if self.stream:
-             self.stream.stop()
-        # Wait for thread? Usually daemon threads die, but for proper cleanup:
+             try:
+                # Release via manager instead of stopping directly
+                self.stream_manager.release_stream(self.source)
+             except Exception as e:
+                print(f"[CameraManager] Error releasing stream for {self.cam_id}: {e}")
+        
+        # Wait for thread to exit gracefully
         if hasattr(self, 'thread') and self.thread.is_alive():
-             self.thread.join(timeout=2.0)
-        print(f"[CameraManager] Stopped Camera {self.cam_id}: {self.name}")
+             self.thread.join(timeout=3.0) 
+             if self.thread.is_alive():
+                 print(f"[WARNING] Camera thread {self.cam_id} failed to exit in time.")
+        
+        self.stream = None
+        print(f"[CameraManager] Camera {self.cam_id} disposal complete.")
 
     def get_display_frame(self):
-        """
-        Composites the latest available frame with the latest available annotations.
-        This runs on the API/Video thread, so it must be fast.
-        """
-        # 1. Get latest raw frame
         if not self.stream: return None
         
-        # Priority: Return Annotated Frame if available (Visibility)
         with self.lock:
-             if hasattr(self, 'annotated_frame') and self.annotated_frame is not None:
-                 return self.annotated_frame
-                 
-        # Fallback: Raw frame
+            if hasattr(self, 'annotated_frame') and self.annotated_frame is not None:
+                if hasattr(self, 'last_annotated_time') and (time.time() - self.last_annotated_time < 0.2):
+                    return self.annotated_frame
+        
+        # Fallback to latest raw frame
         ret, frame = self.stream.read()
-        if not ret or frame is None: return None
+        if not ret or frame is None:
+            with self.lock:
+                if hasattr(self, 'annotated_frame'):
+                    return self.annotated_frame
+            return None
         return frame
 
     def process_loop(self):
-        # Log frame size on first iteration to verify resize
         first_frame = True
         
         while self.is_running:
-            # Throttle Analysis to ~10 FPS to save CPU
             time.sleep(0.1)
             
-            if self.stream.stopped:
+            if not self.is_running or (self.stream and self.stream.stopped):
                 break
 
-            # Get latest frame for analysis
-            grabbed, frame = self.stream.read()
-            if not grabbed or frame is None:
+            # Get latest frame
+            grabbed, frame = self.stream.read() if self.stream else (False, None)
+            if not grabbed or frame is None or not self.is_running:
                 continue
             
-            # Debug: Log frame size once to verify 1280x720 resize
             if first_frame:
                 h, w = frame.shape[:2]
-                print(f"[Camera {self.cam_id}] Processing frames at {w}x{h} (should be 1280x720)")
+                print(f"[Camera {self.cam_id}] Processing frames at {w}x{h}")
                 first_frame = False
 
             # --- Analytics Pipeline ---
-            # 1. Tracking
             try:
-                # Run YOLO on this frame
-                results = self.model.track(frame, persist=True, verbose=False, conf=0.3)[0]
-                detections = sv.Detections.from_ultralytics(results)
-                if detections.tracker_id is None:
-                    detections.tracker_id = np.full(len(detections), -1, dtype=int)
+                if not self.model_lock.acquire(blocking=False):
+                    continue 
+
+                # 1. Atomic Inference & Tracking
+                try:
+                    # Check again after lock
+                    if not self.is_running: break
+                    
+                    # predict() is cleaner for multi-threading than track(persist=True)
+                    results = self.model.predict(frame, verbose=False, conf=0.3)[0]
+                    raw_detections = sv.Detections.from_ultralytics(results)
+                    
+                    # Per-camera ByteTrack isolates tracking state
+                    detections = self.tracker.update_with_detections(raw_detections)
+                finally:
+                    self.model_lock.release()
+                
+                if not self.is_running: break
 
                 # Phone Detections
                 phone_detections = []
@@ -145,45 +204,44 @@ class CameraSetup:
                 emp_stats = {}
                 occ_stats = {}
                 
-                # Create a copy for annotation
                 annotated_debug = frame.copy()
 
                 try:
-                    if 'traffic' in self.features:
+                    if 'traffic' in self.features and self.module_traffic:
                         t_stats = self.module_traffic.update(detections, frame=frame)
                         annotated_debug = self.module_traffic.annotate(annotated_debug)
                     
-                    if 'sales' in self.features:
+                    if 'sales' in self.features and self.module_sales:
                         s_stats = self.module_sales.update(detections)
                         annotated_debug = self.module_sales.annotate(annotated_debug)
 
-                    if 'inventory' in self.features:
+                    if 'inventory' in self.features and self.module_inventory:
                         i_stats = self.module_inventory.update(detections)
                         annotated_debug = self.module_inventory.annotate(annotated_debug)
 
-                    if 'security' in self.features:
+                    if 'security' in self.features and self.module_security:
                         sec_stats = self.module_security.update(detections)
                         annotated_debug = self.module_security.annotate(annotated_debug)
 
-                    if 'employee' in self.features:
+                    if 'employee' in self.features and self.module_employee:
                         emp_stats = self.module_employee.update(frame, detections, phone_detections)
                         annotated_debug = self.module_employee.annotate(annotated_debug)
 
-                    if 'staff_count' in self.features:
+                    if 'staff_count' in self.features and self.module_occupancy:
                         occ_stats = self.module_occupancy.update(detections)
                         annotated_debug = self.module_occupancy.annotate(annotated_debug)
                 except Exception as e:
-                     print(f"[Camera {self.cam_id}] Crash in Analytics Update: {e}")
-                     # Print shapes for debugging
-                     if hasattr(detections, 'xyxy'): print(f"  xyxy: {detections.xyxy.shape}")
-                     if hasattr(detections, 'class_id'): print(f"  class: {detections.class_id.shape if detections.class_id is not None else 'None'}")
-                     if hasattr(detections, 'tracker_id'): print(f"  track: {detections.tracker_id.shape if detections.tracker_id is not None else 'None'}")
-                     import traceback
-                     traceback.print_exc()
+                     if hasattr(self, '_last_crash_log') and time.time() - self._last_crash_log < 5.0:
+                         pass
+                     else:
+                         print(f"[Camera {self.cam_id}] Crash in Analytics: {e}")
+                         self._last_crash_log = time.time()
                 
                 # 4. Update State
                 with self.lock:
-                    self.annotated_frame = annotated_debug # Store for display
+                    if not self.is_running: break
+                    self.annotated_frame = annotated_debug
+                    self.last_annotated_time = time.time()
                     self.stats = {
                         "traffic": {"in": t_stats[0], "out": t_stats[1]},
                         "sales": s_stats,
@@ -193,14 +251,14 @@ class CameraSetup:
                         "staff_count": occ_stats
                     }
                     
-                    # Alerts
                     new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', []) + occ_stats.get('alerts', [])
                     for a in new_alerts:
                         self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
                     self.alerts = self.alerts[:20]
                     
             except Exception as e:
-                print(f"[Camera {self.cam_id}] Error in process_loop: {e}")
+                print(f"[Camera {self.cam_id}] Error in analytics loop: {e}")
+
 
 
 class CameraManager:
@@ -209,6 +267,8 @@ class CameraManager:
         print("[CameraManager] Initializing...")
         self.cameras = {} # id -> CameraSetup
         self.db = DatabaseManager()
+        self.model_lock = threading.Lock() # Global lock for shared YOLO model
+        self.stream_manager = SharedStreamManager() # Introduce Shared Stream Manager
         
         # Lazy load YOLO to prevent startup hang
         print("[CameraManager] Loading YOLO library...")
@@ -279,6 +339,8 @@ class CameraManager:
             name=cam_data['name'], 
             source=cam_data['source'], 
             model=self.model, 
+            stream_manager=self.stream_manager, # Pass Shared Manager
+            model_lock=self.model_lock,
             features=cam_data.get('features', ''),
             zones=zones,
             store_id=cam_data.get('store_id'),

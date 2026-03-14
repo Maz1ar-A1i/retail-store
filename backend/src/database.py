@@ -7,7 +7,9 @@ DB_PATH = "detcount.db"
 
 class DatabaseManager:
     def __init__(self):
-        self.conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        self.conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
         # self.create_tables() # Removed automatic creation to prevent locking
 
     def create_tables(self):
@@ -427,9 +429,20 @@ class DatabaseManager:
         raise Exception("Database locked, failed to delete camera after retries")
     
     def update_camera_status(self, cam_id, is_active):
-        cursor = self.conn.cursor()
-        cursor.execute("UPDATE cameras SET is_active = ? WHERE id = ?", (1 if is_active else 0, cam_id))
-        self.conn.commit()
+        retries = 5
+        while retries > 0:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute("UPDATE cameras SET is_active = ? WHERE id = ?", (1 if is_active else 0, cam_id))
+                self.conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e):
+                    time.sleep(0.2)
+                    retries -= 1
+                else:
+                    raise e
+        print(f"[Database] Failed to update camera {cam_id} status after retries")
 
     # --- Zone CRUD ---
     def add_zone(self, cam_id, name, zone_type, points, expected_count=None):
@@ -482,12 +495,23 @@ class DatabaseManager:
             return pd.DataFrame()
 
     def log_counter_session(self, cam_id, track_id, entry_time, exit_time, duration):
-        cursor = self.conn.cursor()
-        cursor.execute("""
-            INSERT INTO counter_sessions (cam_id, track_id, entry_time, exit_time, duration_seconds)
-            VALUES (?, ?, ?, ?, ?)
-        """, (cam_id, track_id, entry_time, exit_time, duration))
-        self.conn.commit()
+        retries = 5
+        while retries > 0:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute("""
+                    INSERT INTO counter_sessions (cam_id, track_id, entry_time, exit_time, duration_seconds)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (cam_id, track_id, entry_time, exit_time, duration))
+                self.conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e):
+                    time.sleep(0.1)
+                    retries -= 1
+                else:
+                    raise e
+        print(f"[Database] Failed to log counter session for cam {cam_id} after retries")
 
     def get_counter_sessions(self, store_id=None, limit=1000):
         cursor = self.conn.cursor()
@@ -525,14 +549,25 @@ class DatabaseManager:
         Log a footfall event when a person crosses a zone.
         """
         import datetime
-        cursor = self.conn.cursor()
-        # Use local time instead of UTC
-        local_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        cursor.execute("""
-            INSERT INTO footfall_tracking (cam_id, zone_id, zone_type, track_id, timestamp)
-            VALUES (?, ?, ?, ?, ?)
-        """, (cam_id, zone_id, zone_type, track_id, local_time))
-        self.conn.commit()
+        retries = 5
+        while retries > 0:
+            try:
+                cursor = self.conn.cursor()
+                # Use local time instead of UTC
+                local_time = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                cursor.execute("""
+                    INSERT INTO footfall_tracking (cam_id, zone_id, zone_type, track_id, timestamp)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (cam_id, zone_id, zone_type, track_id, local_time))
+                self.conn.commit()
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e):
+                    time.sleep(0.1)
+                    retries -= 1
+                else:
+                    raise e
+        print(f"[Database] Failed to log footfall for cam {cam_id} after retries")
 
     def get_footfall_analytics(self, store_id=None, days=1):
         """

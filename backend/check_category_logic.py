@@ -6,14 +6,14 @@ import numpy as np
 # Add project root to path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from src.modules.inventory import InventoryMonitor
+from src.modules.inventory import PlacedBasePresenceMonitor
 from src.utils import supervision_stub as sv
 
 class MockDB:
     pass
 
 def test_logic():
-    print("Testing Category Performance Logic...")
+    print("Testing Placed Base Presence Logic...")
     
     # 1. Setup Mock Zone
     # Define a simple square zone [0,0] to [100,100]
@@ -25,7 +25,7 @@ def test_logic():
         "points": json.dumps(zone_points)
     }]
     
-    monitor = InventoryMonitor(MockDB(), zones_config)
+    monitor = PlacedBasePresenceMonitor(MockDB(), zones_config)
     
     # 2. Simulate Frame 1: Person 1 enters (Timestamp T)
     # xyxy format: [x1, y1, x2, y2]
@@ -89,7 +89,7 @@ def test_logic():
     
     # 6. Verify CSV Export
     monitor.export_csv()
-    csv_path = f"outputs/category_performance_{datetime.now().strftime('%Y-%m-%d')}.csv"
+    csv_path = f"outputs/placed_base_presence_{datetime.now().strftime('%Y-%m-%d')}.csv"
     assert os.path.exists(csv_path), "CSV file should exist"
     
     print("\nTest Passed!")

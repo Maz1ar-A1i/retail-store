@@ -8,7 +8,7 @@ class SalesMonitor:
     """
     Handles Use Case 2 (Conversion) and 3 (Queue).
     """
-    def __init__(self, db: DatabaseManager, zones: list, cam_id: int = 0):
+    def __init__(self, db: DatabaseManager, zones: list = [], cam_id: int = 0):
         self.db = db
         self.cam_id = cam_id
         self.zone_cash = None
@@ -21,14 +21,14 @@ class SalesMonitor:
             try:
                 if z['type'] == 'cash_zone':
                     poly = np.array(json.loads(z['points']), np.int32)
-                    self.zone_cash = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.BOTTOM_CENTER])
+                    self.zone_cash = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.TOP_CENTER])
                     self.annotator_cash = sv.PolygonZoneAnnotator(
                         zone=self.zone_cash, color=sv.Color.from_hex('#00FF00'), 
                         thickness=2, text_thickness=1, text_scale=0.5
                     )
                 elif z['type'] == 'queue_zone':
                     poly = np.array(json.loads(z['points']), np.int32)
-                    self.zone_queue = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.BOTTOM_CENTER])
+                    self.zone_queue = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.TOP_CENTER])
                     self.annotator_queue = sv.PolygonZoneAnnotator(
                         zone=self.zone_queue, color=sv.Color.from_hex('#FFA500'),
                         thickness=2, text_thickness=1, text_scale=0.5

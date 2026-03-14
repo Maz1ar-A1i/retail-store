@@ -10,7 +10,7 @@ class OccupancyMonitor:
     If the number of people inside the targeted zone is != expected_count
     for a sustained duration, it throws an alert.
     """
-    def __init__(self, db: DatabaseManager, zones: list):
+    def __init__(self, db: DatabaseManager, zones: list = []):
         self.db = db
         self.zone_objects = []
         self.last_violation_alert = 0
@@ -21,7 +21,7 @@ class OccupancyMonitor:
                 try:
                     points = json.loads(z['points'])
                     poly = np.array(points, np.int32)
-                    zone_obj = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.CENTER])
+                    zone_obj = sv.PolygonZone(polygon=poly, triggering_anchors=[sv.Position.INTERSECT])
                     annotator = sv.PolygonZoneAnnotator(
                         zone=zone_obj, color=sv.Color.from_hex('#FFA500'), # Orange
                         thickness=2, text_thickness=1, text_scale=0.5
