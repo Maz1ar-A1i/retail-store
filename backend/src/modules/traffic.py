@@ -134,35 +134,39 @@ class TrafficMonitor:
         """
         line_in, line_out = 0, 0
         zone_in, zone_out = 0, 0
-        
-        # Line-based counting
-        if self.line_zone:
-            cross_result = self.line_zone.trigger(detections=detections)
+
+        # Line-based counting (only people - class_id == 0)
+        if self.line_zone and detections.class_id is not None:
+            # Filter to only people
+            person_mask = (detections.class_id == 0)
+            person_detections = detections[person_mask]
+
+            cross_result = self.line_zone.trigger(detections=person_detections)
             in_crossed, out_crossed = cross_result
-            
+
             for _ in range(in_crossed.sum()):
                 if self.cam_id and hasattr(self, 'line_zone_db_id'):
                     self.db.log_footfall_event(self.cam_id, self.line_zone_db_id, 'in', None)
-            
+
             for _ in range(out_crossed.sum()):
                 if self.cam_id and hasattr(self, 'line_zone_db_id'):
                     self.db.log_footfall_event(self.cam_id, self.line_zone_db_id, 'out', None)
-            
+
             line_in = int(self.line_zone.in_count)
             line_out = int(self.line_zone.out_count)
-        
+
         # Zone-based counting
         if self.polygon_zones:
             try:
                 current_tracks = []
-                
+
                 if detections.tracker_id is not None:
                     for i in range(len(detections)):
                         if detections.class_id[i] == 0: # Person only
                             x1, y1, x2, y2 = detections.xyxy[i]
                             track_id = detections.tracker_id[i]
                             current_tracks.append((track_id, x1, y1, x2, y2))
-                
+
                 # Update all zones
                 for zone in self.polygon_zones:
                     zone.check_tracks(current_tracks)
@@ -170,14 +174,14 @@ class TrafficMonitor:
                         zone_in += zone.count
                     elif zone.type == 'out':
                         zone_out += zone.count
-            
+
             except Exception as e:
                 print(f"Error in zone-based counting: {e}")
-        
+
         # Return combined counts
         total_in = line_in + zone_in
         total_out = line_out + zone_out
-        
+
         return total_in, total_out
 
     def annotate(self, frame):

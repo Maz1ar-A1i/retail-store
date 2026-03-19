@@ -130,21 +130,23 @@ class CameraSetup:
         print(f"[CameraManager] Camera {self.cam_id} disposal complete.")
 
     def get_display_frame(self):
-        if not self.stream: return None
-        
-        with self.lock:
-            if hasattr(self, 'annotated_frame') and self.annotated_frame is not None:
-                if hasattr(self, 'last_annotated_time') and (time.time() - self.last_annotated_time < 0.2):
-                    return self.annotated_frame
-        
-        # Fallback to latest raw frame
-        ret, frame = self.stream.read()
-        if not ret or frame is None:
-            with self.lock:
-                if hasattr(self, 'annotated_frame'):
-                    return self.annotated_frame
+        """
+        Return the latest cached frame without blocking reads.
+        This prevents the FastAPI async loop from hanging on stream.read().
+        """
+        if not self.stream:
             return None
-        return frame
+
+        with self.lock:
+            # Return annotated frame if available and recent
+            if hasattr(self, 'annotated_frame') and self.annotated_frame is not None:
+                if hasattr(self, 'last_annotated_time') and (time.time() - self.last_annotated_time < 0.5):
+                    return self.annotated_frame
+            # Fallback to latest raw cached frame
+            if hasattr(self, 'latest_frame') and self.latest_frame is not None:
+                return self.latest_frame
+
+        return None
 
     def process_loop(self):
         first_frame = True
@@ -159,7 +161,11 @@ class CameraSetup:
             grabbed, frame = self.stream.read() if self.stream else (False, None)
             if not grabbed or frame is None or not self.is_running:
                 continue
-            
+
+            # Cache the raw frame for get_display_frame() to avoid blocking on stream.read()
+            with self.lock:
+                self.latest_frame = frame
+
             if first_frame:
                 h, w = frame.shape[:2]
                 print(f"[Camera {self.cam_id}] Processing frames at {w}x{h}")
@@ -287,6 +293,10 @@ class CameraManager:
         # Start Scheduler Thread
         self.scheduler_thread = threading.Thread(target=self.run_scheduler, daemon=True)
         self.scheduler_thread.start()
+
+        # Start Health Watchdog Thread
+        self.watchdog_thread = threading.Thread(target=self.run_watchdog, daemon=True)
+        self.watchdog_thread.start()
 
     def load_cameras_from_db(self):
         """
@@ -451,6 +461,49 @@ class CameraManager:
                         
             except Exception as e:
                 print(f"[Scheduler] Error: {e}")
+                import traceback
+                traceback.print_exc()
+
+    def run_watchdog(self):
+        """
+        Background thread to monitor camera health and detect disconnections.
+        Checks every 2 seconds if cameras are healthy (receiving frames).
+        If a camera is unhealthy, attempts to restart it.
+        """
+        print("[CameraManager] Health watchdog started.")
+        while True:
+            time.sleep(2)  # Check every 2 seconds
+            try:
+                for cam_id, camera in list(self.cameras.items()):
+                    if not camera.is_running:
+                        continue
+
+                    # Check if stream is unhealthy
+                    if camera.stream and not camera.stream.is_healthy:
+                        print(f"[Watchdog] Camera {cam_id} detected as unhealthy (no frames), restarting...")
+                        try:
+                            # Stop and restart the camera
+                            self.stop_camera(cam_id)
+                            time.sleep(1)
+                            self.start_camera(cam_id)
+                        except Exception as e:
+                            print(f"[Watchdog] Error restarting camera {cam_id}: {e}")
+
+                    # Check if frames are stale (no updates for too long)
+                    elif camera.stream:
+                        if camera.stream.last_frame_time is None:
+                            # No frames captured yet, skip for now
+                            continue
+
+                        elapsed = time.time() - camera.stream.last_frame_time
+                        if elapsed > 5:  # 5 seconds without a frame
+                            print(f"[Watchdog] Camera {cam_id}: No frames for {elapsed:.1f}s, marking unhealthy")
+                            # Trigger reconnection
+                            if camera.stream:
+                                camera.stream.reconnect()
+
+            except Exception as e:
+                print(f"[Watchdog] Error in health check: {e}")
                 import traceback
                 traceback.print_exc()
 
