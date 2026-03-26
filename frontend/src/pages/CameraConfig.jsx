@@ -329,14 +329,15 @@ const CameraConfig = () => {
                         <div>
                             <label className="block text-sm text-gray-400 mb-1">Features</label>
                             <div className="flex flex-wrap gap-2">
-                                {['traffic', 'sales', 'inventory', 'security', 'employee', 'staff_count'].map(f => {
+                                {['traffic', 'sales', 'inventory', 'security', 'employee', 'staff_count', 'theft_prevention'].map(f => {
                                     const labels = {
                                         traffic: 'Visitors Foot Fall',
                                         sales: 'Customers at Counter',
                                         inventory: 'Placed Base Presence',
                                         security: 'Prohibited Zone',
                                         employee: 'Staff Monitoring',
-                                        staff_count: 'Staff Count'
+                                        staff_count: 'Staff Count',
+                                        theft_prevention: '🚨 Theft Prevention'
                                     };
                                     return (
                                         <label key={f} className="flex items-center gap-2 bg-gray-800 px-2 py-1 rounded cursor-pointer">

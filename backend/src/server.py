@@ -737,6 +737,133 @@ def get_conversion_rate_analytics(current_user: dict = Depends(get_current_user)
     return manager.db.get_conversion_rate_analytics(store_id=store_id, days=7)
 
 
+@app.get("/analytics/theft_prevention/alerts")
+def get_theft_alerts(current_user: dict = Depends(get_current_user), limit: int = Query(50), status: str = Query("active")):
+    """
+    Returns theft prevention alerts for suspicious customer behavior.
+    """
+    # STRICT RBAC: Only store users can view, not admins
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view theft prevention data")
+    
+    store_id = current_user['store_id']
+    if not store_id:
+        return []
+    
+    return manager.db.get_theft_alerts(store_id=store_id, limit=limit, status=status)
+
+
+@app.get("/analytics/theft_prevention/dashboard")
+def get_theft_prevention_dashboard(current_user: dict = Depends(get_current_user)):
+    """
+    Returns theft prevention dashboard metrics.
+    Includes: total alerts, high severity alerts, customers cleared, etc.
+    """
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view theft prevention data")
+    
+    store_id = current_user['store_id']
+    if not store_id:
+        return {
+            "total_alerts": 0,
+            "high_severity_alerts": 0,
+            "medium_severity_alerts": 0,
+            "low_severity_alerts": 0,
+            "customers_cleared": 0,
+            "avg_zones_visited": 0
+        }
+    
+    cursor = manager.db.conn.cursor()
+    
+    # Get alerts summary for this store in last 24 hours
+    cursor.execute("""
+        SELECT 
+            COUNT(*) as total_alerts,
+            SUM(CASE WHEN ta.severity = 'high' THEN 1 ELSE 0 END) as high_alerts,
+            SUM(CASE WHEN ta.severity = 'medium' THEN 1 ELSE 0 END) as medium_alerts,
+            SUM(CASE WHEN ta.severity = 'low' THEN 1 ELSE 0 END) as low_alerts,
+            AVG(ta.zone_count) as avg_zones
+        FROM theft_alerts ta
+        JOIN cameras c ON ta.cam_id = c.id
+        WHERE c.store_id = ? AND ta.alert_time >= datetime('now', '-1 day')
+    """, (store_id,))
+    
+    row = cursor.fetchone()
+    if row:
+        total_alerts = row[0] or 0
+        high_alerts = row[1] or 0
+        medium_alerts = row[2] or 0
+        low_alerts = row[3] or 0
+        avg_zones = round(row[4] or 0, 1)
+    else:
+        total_alerts = high_alerts = medium_alerts = low_alerts = 0
+        avg_zones = 0
+    
+    # Get cleared customers count
+    cursor.execute("""
+        SELECT COUNT(*) as cleared_count
+        FROM customer_tracking ct
+        JOIN cameras c ON ct.cam_id = c.id
+        WHERE c.store_id = ? AND ct.is_cleared = 1 
+        AND ct.entry_time >= datetime('now', '-1 day')
+    """, (store_id,))
+    
+    cleared_row = cursor.fetchone()
+    cleared_customers = cleared_row[0] if cleared_row else 0
+    
+    return {
+        "total_alerts": total_alerts,
+        "high_severity_alerts": high_alerts,
+        "medium_severity_alerts": medium_alerts,
+        "low_severity_alerts": low_alerts,
+        "customers_cleared": cleared_customers,
+        "avg_zones_visited": avg_zones
+    }
+
+
+@app.get("/analytics/theft_prevention/report")
+def export_theft_prevention_report(current_user: dict = Depends(get_current_user)):
+    """
+    Export theft prevention alerts as CSV report.
+    """
+    if current_user['role'] == 'admin':
+        raise HTTPException(status_code=403, detail="Admins cannot view theft prevention data")
+    
+    store_id = current_user['store_id']
+    if not store_id:
+        raise HTTPException(status_code=400, detail="Store ID required")
+    
+    import io
+    import csv
+    import time
+    
+    output = io.StringIO()
+    writer = csv.writer(output)
+    
+    writer.writerow(["Theft Prevention Alert Report"])
+    writer.writerow(["Generated", time.strftime("%Y-%m-%d %H:%M:%S")])
+    writer.writerow([])
+    writer.writerow(["Customer ID", "Alert Type", "Severity", "Zones Visited", "Description", "Time"])
+    
+    alerts = manager.db.get_theft_alerts(store_id=store_id, limit=500, status="active")
+    for alert in alerts:
+        writer.writerow([
+            alert['customer_id'],
+            alert['alert_type'],
+            alert['severity'],
+            alert['zone_count'],
+            alert['description'],
+            alert['alert_time']
+        ])
+    
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=theft_prevention_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"}
+    )
+
+
 async def generate_frames(cam_id, request: Request):
     while True:
         if await request.is_disconnected():

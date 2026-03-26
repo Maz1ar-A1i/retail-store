@@ -134,6 +134,51 @@ class DatabaseManager:
             )
         """)
         
+        # 5. Customer Tracking Tables (Theft Prevention)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS customer_tracking (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id TEXT UNIQUE NOT NULL,
+                cam_id INTEGER,
+                entry_track_id INTEGER,
+                entry_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                exit_time DATETIME,
+                is_cleared INTEGER DEFAULT 0,
+                visited_cash_counter INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'active',
+                FOREIGN KEY (cam_id) REFERENCES cameras (id)
+            )
+        """)
+        
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS customer_zone_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id TEXT NOT NULL,
+                zone_id INTEGER,
+                zone_name TEXT,
+                entry_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                exit_time DATETIME,
+                cam_id INTEGER,
+                FOREIGN KEY (cam_id) REFERENCES cameras (id),
+                FOREIGN KEY (zone_id) REFERENCES zones (id)
+            )
+        """)
+        
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS theft_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                customer_id TEXT NOT NULL,
+                cam_id INTEGER,
+                alert_type TEXT,
+                description TEXT,
+                zones_visited TEXT,
+                zone_count INTEGER,
+                alert_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                severity TEXT DEFAULT 'medium',
+                status TEXT DEFAULT 'active',
+                FOREIGN KEY (cam_id) REFERENCES cameras (id)
+            )
+        """)
         
         self.conn.commit()
 
@@ -761,3 +806,228 @@ class DatabaseManager:
 
     def close(self):
         self.conn.close()
+
+    # --- Customer Tracking & Theft Prevention Methods ---
+    def create_customer_session(self, cam_id, entry_track_id):
+        """
+        Create a new customer tracking session when person enters store.
+        Returns customer_id (unique identifier for this session)
+        """
+        import uuid
+        customer_id = str(uuid.uuid4())[:8]  # Short unique ID
+        
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("""
+                INSERT INTO customer_tracking (customer_id, cam_id, entry_track_id, status)
+                VALUES (?, ?, ?, 'active')
+            """, (customer_id, cam_id, entry_track_id))
+            self.conn.commit()
+            return customer_id
+        except Exception as e:
+            print(f"Error creating customer session: {e}")
+            return None
+
+    def get_active_customers(self, cam_id=None):
+        """
+        Get all active customer sessions.
+        """
+        cursor = self.conn.cursor()
+        if cam_id:
+            cursor.execute("""
+                SELECT id, customer_id, entry_track_id, entry_time, visited_cash_counter, status
+                FROM customer_tracking
+                WHERE status = 'active' AND cam_id = ?
+            """, (cam_id,))
+        else:
+            cursor.execute("""
+                SELECT id, customer_id, entry_track_id, entry_time, visited_cash_counter, status
+                FROM customer_tracking
+                WHERE status = 'active'
+            """)
+        
+        rows = cursor.fetchall()
+        customers = []
+        for r in rows:
+            customers.append({
+                "id": r[0],
+                "customer_id": r[1],
+                "entry_track_id": r[2],
+                "entry_time": r[3],
+                "visited_cash_counter": bool(r[4]),
+                "status": r[5]
+            })
+        return customers
+
+    def get_customer_current_zones(self, customer_id):
+        """
+        Get all zones customer is currently in (where exit_time is NULL).
+        """
+        cursor = self.conn.cursor()
+        cursor.execute("""
+            SELECT zone_id, zone_name, entry_time
+            FROM customer_zone_history
+            WHERE customer_id = ? AND exit_time IS NULL
+        """, (customer_id,))
+        
+        rows = cursor.fetchall()
+        zones = []
+        for r in rows:
+            zones.append({
+                "zone_id": r[0],
+                "zone_name": r[1],
+                "entry_time": r[2]
+            })
+        return zones
+
+    def log_customer_zone_entry(self, customer_id, zone_id, zone_name, cam_id):
+        """
+        Log when customer enters a zone.
+        """
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("""
+                INSERT INTO customer_zone_history (customer_id, zone_id, zone_name, cam_id)
+                VALUES (?, ?, ?, ?)
+            """, (customer_id, zone_id, zone_name, cam_id))
+            self.conn.commit()
+        except Exception as e:
+            print(f"Error logging zone entry: {e}")
+
+    def log_customer_zone_exit(self, customer_id, zone_id):
+        """
+        Log when customer exits a zone.
+        """
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("""
+                UPDATE customer_zone_history
+                SET exit_time = CURRENT_TIMESTAMP
+                WHERE customer_id = ? AND zone_id = ? AND exit_time IS NULL
+            """, (customer_id, zone_id))
+            self.conn.commit()
+        except Exception as e:
+            print(f"Error logging zone exit: {e}")
+
+    def mark_customer_cash_visited(self, customer_id):
+        """
+        Mark that customer visited cash counter (legitimate purchase).
+        """
+        cursor = self.conn.cursor()
+        try:
+            cursor.execute("""
+                UPDATE customer_tracking
+                SET visited_cash_counter = 1, is_cleared = 1, status = 'cleared'
+                WHERE customer_id = ?
+            """, (customer_id,))
+            self.conn.commit()
+        except Exception as e:
+            print(f"Error marking cash counter visit: {e}")
+
+    def create_theft_alert(self, customer_id, cam_id, alert_type, description, zones_visited, zone_count):
+        """
+        Create a theft prevention alert for customer leaving without visiting cash.
+        alert_type: 'left_without_checkout', 'suspicious_movement', etc.
+        severity: 'low', 'medium', 'high'
+        """
+        cursor = self.conn.cursor()
+        try:
+            # Determine severity based on number of zones
+            if zone_count >= 5:
+                severity = 'high'
+            elif zone_count >= 3:
+                severity = 'medium'
+            else:
+                severity = 'low'
+            
+            cursor.execute("""
+                INSERT INTO theft_alerts 
+                (customer_id, cam_id, alert_type, description, zones_visited, zone_count, severity)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (customer_id, cam_id, alert_type, description, zones_visited, zone_count, severity))
+            self.conn.commit()
+            return cursor.lastrowid
+        except Exception as e:
+            print(f"Error creating theft alert: {e}")
+            return None
+
+    def get_theft_alerts(self, store_id=None, limit=100, status='active'):
+        """
+        Get recent theft prevention alerts.
+        """
+        cursor = self.conn.cursor()
+        query = """
+            SELECT ta.id, ta.customer_id, ta.alert_type, ta.description, ta.zone_count, 
+                   ta.alert_time, ta.severity, c.name as cam_name
+            FROM theft_alerts ta
+            JOIN cameras c ON ta.cam_id = c.id
+            WHERE ta.status = ?
+        """
+        params = [status]
+        
+        if store_id:
+            query += " AND c.store_id = ?"
+            params.append(store_id)
+        
+        query += " ORDER BY ta.alert_time DESC LIMIT ?"
+        params.append(limit)
+        
+        cursor.execute(query, tuple(params))
+        rows = cursor.fetchall()
+        
+        alerts = []
+        for r in rows:
+            alerts.append({
+                "id": r[0],
+                "customer_id": r[1],
+                "alert_type": r[2],
+                "description": r[3],
+                "zone_count": r[4],
+                "alert_time": r[5],
+                "severity": r[6],
+                "cam_name": r[7]
+            })
+        return alerts
+
+    def end_customer_session(self, customer_id, trigger_theft_alert=False):
+        """
+        End a customer tracking session (customer leaves store).
+        """
+        cursor = self.conn.cursor()
+        try:
+            if trigger_theft_alert:
+                # Get customer session details for alert
+                cursor.execute("""
+                    SELECT customer_id, cam_id FROM customer_tracking WHERE customer_id = ?
+                """, (customer_id,))
+                row = cursor.fetchone()
+                if row:
+                    # Get all zones visited
+                    cursor.execute("""
+                        SELECT COUNT(DISTINCT zone_id), GROUP_CONCAT(DISTINCT zone_name, ', ')
+                        FROM customer_zone_history
+                        WHERE customer_id = ?
+                    """, (customer_id,))
+                    zone_row = cursor.fetchone()
+                    zone_count = zone_row[0] or 0
+                    zones_list = zone_row[1] or "Unknown zones"
+                    
+                    # Create alert
+                    self.create_theft_alert(
+                        customer_id, 
+                        row[1],
+                        "left_without_checkout",
+                        f"Customer visited {zone_count} zone(s) and left without reaching cash counter",
+                        zones_list,
+                        zone_count
+                    )
+            
+            # Mark session as ended
+            cursor.execute("""
+                UPDATE customer_tracking
+                SET exit_time = CURRENT_TIMESTAMP, status = 'ended'
+                WHERE customer_id = ?
+            """, (customer_id,))
+            self.conn.commit()
+        except Exception as e:
+            print(f"Error ending customer session: {e}")

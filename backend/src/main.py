@@ -15,6 +15,7 @@ from src.modules.inventory import PlacedBasePresenceMonitor
 from src.modules.security import SecurityMonitor
 from src.modules.employee import EmployeeMonitor
 from src.modules.reporting import ReportingMonitor
+from src.modules.theft_prevention import TheftPreventionMonitor
 
 def main():
     print("[DetCount] Initializing System...")
@@ -38,6 +39,7 @@ def main():
     module_security = SecurityMonitor(db)
     module_employee = EmployeeMonitor(db)
     module_reporting = ReportingMonitor(db)
+    module_theft = TheftPreventionMonitor(db, cam_id=0)
     
     # 4. Video Input
     print("[DetCount] Starting Video Stream...")
@@ -83,6 +85,7 @@ def main():
         sales_stats = module_sales.update(detections)
         inv_stats = module_inventory.update(detections)
         sec_stats = module_security.update(detections)
+        theft_stats = module_theft.update(detections)
         
         # Employee Monitor (needs frame for MediaPipe)
         emp_stats = module_employee.update(frame, detections, phone_detections)
@@ -120,7 +123,7 @@ def main():
             y_offset += 25
             
         # Alerts
-        all_alerts = sec_stats['alerts'] + emp_stats['alerts']
+        all_alerts = sec_stats['alerts'] + emp_stats['alerts'] + theft_stats['alerts']
         if all_alerts:
             for alert in all_alerts:
                 cv2.putText(frame, alert, (10, y_offset), cv2.FONT_HERSHEY_SIMPLEX, 0.7, config.COLORS['alert'], 2)

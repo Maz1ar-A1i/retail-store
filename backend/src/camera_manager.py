@@ -18,6 +18,7 @@ from src.modules.inventory import PlacedBasePresenceMonitor
 from src.modules.security import SecurityMonitor
 from src.modules.employee import EmployeeMonitor
 from src.modules.occupancy import OccupancyMonitor
+from src.modules.theft_prevention import TheftPreventionMonitor
 
 class SharedStreamManager:
     """
@@ -94,6 +95,7 @@ class CameraSetup:
         self.module_security = SecurityMonitor(self.db, self.zones) if 'security' in self.features else None
         self.module_employee = EmployeeMonitor(self.db) if 'employee' in self.features else None
         self.module_occupancy = OccupancyMonitor(self.db, self.zones) if 'staff_count' in self.features else None
+        self.module_theft = TheftPreventionMonitor(self.db, self.zones, self.cam_id) if 'theft_prevention' in self.features else None
     
     def start(self):
         if self.is_running: return
@@ -209,6 +211,7 @@ class CameraSetup:
                 sec_stats = {}
                 emp_stats = {}
                 occ_stats = {}
+                theft_stats = {}
                 
                 annotated_debug = frame.copy()
 
@@ -236,6 +239,10 @@ class CameraSetup:
                     if 'staff_count' in self.features and self.module_occupancy:
                         occ_stats = self.module_occupancy.update(detections)
                         annotated_debug = self.module_occupancy.annotate(annotated_debug)
+
+                    if 'theft_prevention' in self.features and self.module_theft:
+                        theft_stats = self.module_theft.update(detections)
+                        annotated_debug = self.module_theft.annotate(annotated_debug)
                 except Exception as e:
                      if hasattr(self, '_last_crash_log') and time.time() - self._last_crash_log < 5.0:
                          pass
@@ -254,10 +261,11 @@ class CameraSetup:
                         "inventory": i_stats,
                         "security": sec_stats,
                         "employee": emp_stats,
-                        "staff_count": occ_stats
+                        "staff_count": occ_stats,
+                        "theft_prevention": theft_stats
                     }
                     
-                    new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', []) + occ_stats.get('alerts', [])
+                    new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', []) + occ_stats.get('alerts', []) + theft_stats.get('alerts', [])
                     for a in new_alerts:
                         self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
                     self.alerts = self.alerts[:20]

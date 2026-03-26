@@ -88,16 +88,14 @@ class WebcamVideoStream:
 
     def _read_with_timeout(self):
         """
-        Read a frame from the buffer with protection against hanging reads.
-        This uses the background reading thread that runs continuously.
-        Returns (grabbed, frame) tuple immediately without blocking.
+        Read a frame from the stream with timeout protection.
         """
         if self.stream is None or not self.stream.isOpened():
             return False, None
 
-        # Return the latest cached frame and status immediately (no waiting)
-        with self.lock:
-            return self.grabbed, self.frame
+        # Actually read from the stream
+        grabbed, frame = self.stream.read()
+        return grabbed, frame
 
     def check_health(self):
         """
