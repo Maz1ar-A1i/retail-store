@@ -6,6 +6,8 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   server: {
+    port: 5173,
+    strictPort: true,
     headers: {
       // Force browser to never cache JS/CSS — always fetch fresh from Vite
       'Cache-Control': 'no-store, no-cache, must-revalidate',

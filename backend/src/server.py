@@ -1,7 +1,7 @@
-print("DEBUG: Server script started")
 import cv2
 import sys
 import os
+import signal
 import threading
 from pathlib import Path
 from fastapi import FastAPI, Response, HTTPException, Query, Depends, status
@@ -67,28 +67,40 @@ def _find_base_dir() -> Path:
     ]
     for c in candidates:
         if (c / "frontend" / "dist" / "index.html").exists():
-            print(f"DEBUG: Found frontend at: {c}")
             return c
     # Fallback — return the most likely candidate and let the warning fire
     fallback = _script.parent
-    print(f"DEBUG: frontend/dist not found in any candidate. Fallback: {fallback}")
-    print(f"DEBUG: Searched: {[str(c) for c in candidates]}")
     return fallback
 
 _BASE_DIR = _find_base_dir()
 FRONTEND_DIST = _BASE_DIR / "frontend" / "dist"
-print(f"DEBUG: Base dir = {_BASE_DIR}")
-print(f"DEBUG: Frontend dist = {FRONTEND_DIST}  (exists={FRONTEND_DIST.exists()})")
 
 
 # Global State - initialized during startup
 manager = None
+_shutdown_event = asyncio.Event() if sys.platform != 'win32' else None
+
+def _signal_handler(signum, frame):
+    """Handle SIGTERM and SIGINT for graceful shutdown in Docker"""
+    print(f"[SERVER] Received signal {signum}, initiating graceful shutdown...")
+    if manager:
+        try:
+            manager.shutdown()
+            print("[SERVER] CameraManager shutdown complete")
+        except Exception as e:
+            print(f"[SERVER] Error during shutdown: {e}")
+    sys.exit(0)
+
+# Register signal handlers for graceful shutdown (Linux/Mac/Docker)
+if hasattr(signal, 'SIGTERM'):
+    signal.signal(signal.SIGTERM, _signal_handler)
+if hasattr(signal, 'SIGINT'):
+    signal.signal(signal.SIGINT, _signal_handler)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     global manager
-    print("DEBUG: Server startup - initializing CameraManager")
     manager = CameraManager()  # Initialize here, not at module load
     # Initialize DB Tables once
     manager.db.create_tables()
@@ -96,8 +108,11 @@ async def lifespan(app: FastAPI):
     manager.load_cameras_from_db()
     yield
     # Shutdown
-    print("DEBUG: Server shutdown")
-    manager.shutdown()
+    if manager:
+        try:
+            manager.shutdown()
+        except Exception as e:
+            print(f"[ERROR] Error during shutdown: {e}")
 
 app = FastAPI(lifespan=lifespan)
 
@@ -159,6 +174,29 @@ class RegisterInput(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str
+
+# --- Health Check Endpoint (for Docker healthcheck) ---
+
+@app.get("/health")
+async def health_check():
+    """Simple health check endpoint for Docker container monitoring"""
+    try:
+        # Check if camera manager is initialized
+        if manager is None:
+            return {"status": "initializing", "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")}
+        
+        # Check if at least one camera is running
+        running_cameras = sum(1 for cam in manager.cameras.values() if cam.is_running)
+        
+        return {
+            "status": "healthy",
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "cameras_total": len(manager.cameras),
+            "cameras_running": running_cameras
+        }
+    except Exception as e:
+        print(f"[HEALTH] Error: {e}")
+        return {"status": "unhealthy", "error": str(e), "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")}
 
 # --- Auth Endpoints ---
 

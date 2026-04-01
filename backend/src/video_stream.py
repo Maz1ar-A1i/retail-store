@@ -8,8 +8,8 @@ _IN_USE_SOURCES = set()
 _STREAM_LOCK = Lock()
 
 # Configuration for timeout and health checking
-READ_TIMEOUT_SECONDS = 5  # Max time allowed for a single frame read
-FRAME_STALENESS_THRESHOLD = 3  # If no frames for 3 seconds, mark unhealthy
+READ_TIMEOUT_SECONDS = 10  # Max time allowed for a single frame read (increased for network streams)
+FRAME_STALENESS_THRESHOLD = 5  # If no frames for 5 seconds, mark unhealthy (increased from 3)
 
 class WebcamVideoStream:
     """Threaded webcam/RTSP video stream with timeout protection and health monitoring."""
@@ -37,6 +37,8 @@ class WebcamVideoStream:
         self.is_healthy = True
         self.last_health_check = time.time()
         self.stream_start_time = None  # Track when stream started
+        self.read_timeout_active = False  # Track if we're in a timeout situation
+        self.consecutive_timeouts = 0  # Count consecutive read failures
 
     def _open_stream(self):
         # 1. Register source globally to prevent conflicts
@@ -53,13 +55,18 @@ class WebcamVideoStream:
                 # Note: CAP_DSHOW is often the source of "unknown C++ exceptions" during conflicts
                 self.stream = cv2.VideoCapture(self.stream_url)
             else:
-                # RTSP/Network: Force FFMPEG
+                # RTSP/Network: Force FFMPEG with specific parameters
                 self.stream = cv2.VideoCapture(self.stream_url, cv2.CAP_FFMPEG)
 
             if self.stream is None or not self.stream.isOpened():
                 print(f"[WebcamVideoStream] Error: Could not open video source {self.stream_url}")
                 self._unregister()
                 return False
+
+            # Set buffer size to prevent lag on RTSP streams
+            if isinstance(self.stream_url, str):
+                # For RTSP streams, reduce buffer size
+                self.stream.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
             grabbed, frame = self.stream.read()
             if not grabbed:
@@ -70,6 +77,7 @@ class WebcamVideoStream:
             with self.lock:
                 self.grabbed = grabbed
                 self.stream_start_time = time.time()  # Mark when stream started
+                self.consecutive_timeouts = 0  # Reset timeout counter on successful connection
                 if frame is not None:
                     self.frame = cv2.resize(frame, (1280, 720))
             return True
@@ -89,13 +97,43 @@ class WebcamVideoStream:
     def _read_with_timeout(self):
         """
         Read a frame from the stream with timeout protection.
+        Uses threading to implement timeout since OpenCV doesn't support it natively.
         """
         if self.stream is None or not self.stream.isOpened():
             return False, None
 
-        # Actually read from the stream
-        grabbed, frame = self.stream.read()
-        return grabbed, frame
+        frame_holder = {'grabbed': False, 'frame': None}
+        
+        def _do_read():
+            try:
+                frame_holder['grabbed'], frame_holder['frame'] = self.stream.read()
+            except Exception as e:
+                print(f"[WebcamVideoStream] Read exception for {self.src}: {e}")
+                frame_holder['grabbed'] = False
+                frame_holder['frame'] = None
+        
+        # Try to read with timeout
+        read_thread = Thread(target=_do_read, daemon=True)
+        read_thread.start()
+        read_thread.join(timeout=READ_TIMEOUT_SECONDS)
+        
+        if read_thread.is_alive():
+            # Read timed out
+            print(f"[WebcamVideoStream] Frame read TIMEOUT for {self.src} (stream likely hung)")
+            self.read_timeout_active = True
+            self.consecutive_timeouts += 1
+            return False, None
+        
+        if frame_holder['grabbed']:
+            self.consecutive_timeouts = 0  # Reset on success
+            self.read_timeout_active = False
+        else:
+            self.consecutive_timeouts += 1
+            if self.consecutive_timeouts > 5:
+                print(f"[WebcamVideoStream] {self.consecutive_timeouts} consecutive read failures for {self.src}, marking unhealthy")
+                self.is_healthy = False
+        
+        return frame_holder['grabbed'], frame_holder['frame']
 
     def check_health(self):
         """
@@ -105,6 +143,13 @@ class WebcamVideoStream:
         - If no frames received within initial timeout, mark unhealthy
         """
         if self.stream is None or not self.stream.isOpened():
+            self.is_healthy = False
+            return False
+
+        # Check if in timeout situation
+        if self.read_timeout_active or self.consecutive_timeouts > 3:
+            if self.is_healthy:
+                print(f"[WebcamVideoStream] Stream {self.src} marked unhealthy: read timeouts or failures")
             self.is_healthy = False
             return False
 
@@ -146,7 +191,6 @@ class WebcamVideoStream:
         return self
 
     def update(self):
-        self._open_stream()
 
         try:
             while not self.stopped:

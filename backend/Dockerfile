@@ -26,5 +26,6 @@ COPY . .
 # Make port 8000 available to the world outside this container
 EXPOSE 8000
 
-# Run the FastAPI server using Uvicorn
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Run the FastAPI server using Uvicorn (NOT src.main which is standalone)
+# Use src.server which contains the FastAPI app object
+CMD ["uvicorn", "src.server:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "120", "--timeout-notify", "30"]

@@ -2,8 +2,11 @@ import sqlite3
 import datetime
 import pandas as pd
 import time
+import os
 
-DB_PATH = "detcount.db"
+# Use persistent data directory in Docker, fallback to current directory for local dev
+data_dir = os.getenv('DB_DATA_DIR', '.')
+DB_PATH = os.path.join(data_dir, "retail_store.db")
 
 class DatabaseManager:
     def __init__(self):

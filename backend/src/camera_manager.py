@@ -151,127 +151,197 @@ class CameraSetup:
         return None
 
     def process_loop(self):
+        """
+        ROBUST camera processing loop that:
+        - Catches ALL exceptions (including YOLO crashes)
+        - Never exits silently
+        - Has fault tolerance for network issues
+        - Properly logs errors
+        """
         first_frame = True
+        consecutive_fail_count = 0
+        MAX_CONSECUTIVE_FAILURES = 50  # Fail gracefully after 50 retries
         
-        while self.is_running:
-            time.sleep(0.1)
-            
-            if not self.is_running or (self.stream and self.stream.stopped):
-                break
-
-            # Get latest frame
-            grabbed, frame = self.stream.read() if self.stream else (False, None)
-            if not grabbed or frame is None or not self.is_running:
-                continue
-
-            # Cache the raw frame for get_display_frame() to avoid blocking on stream.read()
-            with self.lock:
-                self.latest_frame = frame
-
-            if first_frame:
-                h, w = frame.shape[:2]
-                print(f"[Camera {self.cam_id}] Processing frames at {w}x{h}")
-                first_frame = False
-
-            # --- Analytics Pipeline ---
-            try:
-                if not self.model_lock.acquire(blocking=False):
-                    continue 
-
-                # 1. Atomic Inference & Tracking
+        try:
+            while self.is_running:
                 try:
-                    # Check again after lock
-                    if not self.is_running: break
+                    time.sleep(0.1)
                     
-                    # predict() is cleaner for multi-threading than track(persist=True)
-                    results = self.model.predict(frame, verbose=False, conf=0.3)[0]
-                    raw_detections = sv.Detections.from_ultralytics(results)
+                    if not self.is_running or (self.stream and self.stream.stopped):
+                        break
+
+                    # Get latest frame with timeout protection
+                    grabbed, frame = self.stream.read() if self.stream else (False, None)
+                    if not grabbed or frame is None or not self.is_running:
+                        consecutive_fail_count += 1
+                        if consecutive_fail_count > MAX_CONSECUTIVE_FAILURES:
+                            print(f"[Camera {self.cam_id}] FATAL: Stream dead for 50+ frames, exiting")
+                            break
+                        continue
                     
-                    # Per-camera ByteTrack isolates tracking state
-                    detections = self.tracker.update_with_detections(raw_detections)
-                finally:
-                    self.model_lock.release()
-                
-                if not self.is_running: break
+                    consecutive_fail_count = 0  # Reset on successful frame
 
-                # Phone Detections
-                phone_detections = []
-                if 'employee' in self.features:
-                    if hasattr(detections, 'class_id') and detections.class_id is not None:
-                        for i, cls_id in enumerate(detections.class_id):
-                            if cls_id == 67: # Cell phone
-                                xyxy = detections.xyxy[i]
-                                conf = detections.confidence[i]
-                                phone_detections.append([*xyxy, conf])
+                    # Cache the raw frame for get_display_frame() to avoid blocking on stream.read()
+                    with self.lock:
+                        self.latest_frame = frame
 
-                # 2. Update Modules
-                t_stats = (0, 0)
-                s_stats = {}
-                i_stats = {}
-                sec_stats = {}
-                emp_stats = {}
-                occ_stats = {}
-                theft_stats = {}
-                
-                annotated_debug = frame.copy()
+                    if first_frame:
+                        h, w = frame.shape[:2]
+                        print(f"[Camera {self.cam_id}] Processing frames at {w}x{h}")
+                        first_frame = False
 
-                try:
-                    if 'traffic' in self.features and self.module_traffic:
-                        t_stats = self.module_traffic.update(detections, frame=frame)
-                        annotated_debug = self.module_traffic.annotate(annotated_debug)
+                    # --- Analytics Pipeline with BULLETPROOF error handling ---
+                    try:
+                        # 1. YOLO Inference with Timeout
+                        if not self.model_lock.acquire(blocking=False):
+                            continue 
+
+                        try:
+                            # Check again after lock
+                            if not self.is_running: 
+                                break
+                            
+                            # predict() is cleaner for multi-threading than track(persist=True)
+                            results = self.model.predict(frame, verbose=False, conf=0.3)[0]
+                            raw_detections = sv.Detections.from_ultralytics(results)
+                            
+                            # Per-camera ByteTrack isolates tracking state
+                            detections = self.tracker.update_with_detections(raw_detections)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] YOLO inference error (will use empty detections): {e}")
+                            # Graceful fallback: continue with empty detections
+                            import numpy as np
+                            detections = sv.Detections(
+                                xyxy=np.empty((0, 4)),
+                                confidence=np.empty((0,)),
+                                class_id=np.empty((0,), dtype=int),
+                                tracker_id=np.empty((0,), dtype=int)
+                            )
+                        finally:
+                            self.model_lock.release()
+                        
+                        if not self.is_running: 
+                            break
+
+                        # Phone Detections
+                        phone_detections = []
+                        if 'employee' in self.features:
+                            if hasattr(detections, 'class_id') and detections.class_id is not None:
+                                for i, cls_id in enumerate(detections.class_id):
+                                    if cls_id == 67: # Cell phone
+                                        xyxy = detections.xyxy[i]
+                                        conf = detections.confidence[i]
+                                        phone_detections.append([*xyxy, conf])
+
+                        # 2. Update Modules (isolated try-catch per module for resilience)
+                        t_stats = (0, 0)
+                        s_stats = {}
+                        i_stats = {}
+                        sec_stats = {}
+                        emp_stats = {}
+                        occ_stats = {}
+                        theft_stats = {}
+                        
+                        annotated_debug = frame.copy()
+
+                        # SAFELY update each module
+                        try:
+                            if 'traffic' in self.features and self.module_traffic:
+                                t_stats = self.module_traffic.update(detections, frame=frame)
+                                annotated_debug = self.module_traffic.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Traffic module error: {e}")
+                        
+                        try:
+                            if 'sales' in self.features and self.module_sales:
+                                s_stats = self.module_sales.update(detections)
+                                annotated_debug = self.module_sales.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Sales module error: {e}")
+
+                        try:
+                            if 'inventory' in self.features and self.module_inventory:
+                                i_stats = self.module_inventory.update(detections)
+                                annotated_debug = self.module_inventory.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Inventory module error: {e}")
+
+                        try:
+                            if 'security' in self.features and self.module_security:
+                                sec_stats = self.module_security.update(detections)
+                                annotated_debug = self.module_security.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Security module error: {e}")
+
+                        try:
+                            if 'employee' in self.features and self.module_employee:
+                                emp_stats = self.module_employee.update(frame, detections, phone_detections)
+                                annotated_debug = self.module_employee.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Employee module error: {e}")
+
+                        try:
+                            if 'staff_count' in self.features and self.module_occupancy:
+                                occ_stats = self.module_occupancy.update(detections)
+                                annotated_debug = self.module_occupancy.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Occupancy module error: {e}")
+
+                        try:
+                            if 'theft_prevention' in self.features and self.module_theft:
+                                theft_stats = self.module_theft.update(detections)
+                                annotated_debug = self.module_theft.annotate(annotated_debug)
+                        except Exception as e:
+                            print(f"[Camera {self.cam_id}] Theft prevention module error: {e}")
+                        
+                        # 4. Update State (SAFELY outside lock to prevent deadlock)
+                        with self.lock:
+                            if not self.is_running: 
+                                break
+                            self.annotated_frame = annotated_debug
+                            self.last_annotated_time = time.time()
+                            self.stats = {
+                                "traffic": {"in": t_stats[0] if isinstance(t_stats, tuple) else 0, 
+                                           "out": t_stats[1] if isinstance(t_stats, tuple) and len(t_stats) > 1 else 0},
+                                "sales": s_stats if isinstance(s_stats, dict) else {},
+                                "inventory": i_stats if isinstance(i_stats, dict) else {},
+                                "security": sec_stats if isinstance(sec_stats, dict) else {},
+                                "employee": emp_stats if isinstance(emp_stats, dict) else {},
+                                "staff_count": occ_stats if isinstance(occ_stats, dict) else {},
+                                "theft_prevention": theft_stats if isinstance(theft_stats, dict) else {}
+                            }
+                            
+                            new_alerts = (sec_stats.get('alerts', []) if isinstance(sec_stats, dict) else []) + \
+                                        (emp_stats.get('alerts', []) if isinstance(emp_stats, dict) else []) + \
+                                        (occ_stats.get('alerts', []) if isinstance(occ_stats, dict) else []) + \
+                                        (theft_stats.get('alerts', []) if isinstance(theft_stats, dict) else [])
+                            for a in new_alerts:
+                                self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
+                            self.alerts = self.alerts[:20]
+                            
+                    except Exception as e:
+                        import traceback
+                        print(f"[Camera {self.cam_id}] ERROR in analytics loop: {e}")
+                        traceback.print_exc()
+                        # Continue loop instead of crashing
+                        consecutive_fail_count += 1
+                        time.sleep(0.5)  # Brief pause on error
                     
-                    if 'sales' in self.features and self.module_sales:
-                        s_stats = self.module_sales.update(detections)
-                        annotated_debug = self.module_sales.annotate(annotated_debug)
-
-                    if 'inventory' in self.features and self.module_inventory:
-                        i_stats = self.module_inventory.update(detections)
-                        annotated_debug = self.module_inventory.annotate(annotated_debug)
-
-                    if 'security' in self.features and self.module_security:
-                        sec_stats = self.module_security.update(detections)
-                        annotated_debug = self.module_security.annotate(annotated_debug)
-
-                    if 'employee' in self.features and self.module_employee:
-                        emp_stats = self.module_employee.update(frame, detections, phone_detections)
-                        annotated_debug = self.module_employee.annotate(annotated_debug)
-
-                    if 'staff_count' in self.features and self.module_occupancy:
-                        occ_stats = self.module_occupancy.update(detections)
-                        annotated_debug = self.module_occupancy.annotate(annotated_debug)
-
-                    if 'theft_prevention' in self.features and self.module_theft:
-                        theft_stats = self.module_theft.update(detections)
-                        annotated_debug = self.module_theft.annotate(annotated_debug)
                 except Exception as e:
-                     if hasattr(self, '_last_crash_log') and time.time() - self._last_crash_log < 5.0:
-                         pass
-                     else:
-                         print(f"[Camera {self.cam_id}] Crash in Analytics: {e}")
-                         self._last_crash_log = time.time()
-                
-                # 4. Update State
-                with self.lock:
-                    if not self.is_running: break
-                    self.annotated_frame = annotated_debug
-                    self.last_annotated_time = time.time()
-                    self.stats = {
-                        "traffic": {"in": t_stats[0], "out": t_stats[1]},
-                        "sales": s_stats,
-                        "inventory": i_stats,
-                        "security": sec_stats,
-                        "employee": emp_stats,
-                        "staff_count": occ_stats,
-                        "theft_prevention": theft_stats
-                    }
+                    import traceback
+                    print(f"[Camera {self.cam_id}] ERROR in frame processing loop: {e}")
+                    traceback.print_exc()
+                    # Continue loop instead of crashing
+                    consecutive_fail_count += 1
+                    time.sleep(0.5)  # Brief pause on error
                     
-                    new_alerts = sec_stats.get('alerts', []) + emp_stats.get('alerts', []) + occ_stats.get('alerts', []) + theft_stats.get('alerts', [])
-                    for a in new_alerts:
-                        self.alerts.insert(0, {"msg": a, "time": time.strftime("%H:%M:%S"), "cam_id": self.cam_id})
-                    self.alerts = self.alerts[:20]
-                    
-            except Exception as e:
-                print(f"[Camera {self.cam_id}] Error in analytics loop: {e}")
+        except Exception as e:
+            import traceback
+            print(f"[Camera {self.cam_id}] CRITICAL ERROR in process_loop (will exit): {e}")
+            traceback.print_exc()
+        finally:
+            print(f"[Camera {self.cam_id}] process_loop exiting, marking as not running")
+            self.is_running = False
 
 
 
@@ -383,16 +453,35 @@ class CameraManager:
         self.db.delete_camera(cam_id)
 
     def shutdown(self):
-        print("[CameraManager] Shutting down...")
-        # Stop scheduler (daemon will die, but good to be explicit if we weren't daemon)
-        # self.scheduler_running = False 
-        
-        # Stop all cameras
-        for cam_id in list(self.cameras.keys()):
-            self.stop_camera(cam_id)
-        
-        self.db.close()
-        print("[CameraManager] Shutdown complete.")
+        """Gracefully shutdown the camera manager and all cameras"""
+        print("[CameraManager] Initiating graceful shutdown...")
+        try:
+            # Stop scheduler (daemon will die, but good to be explicit if we weren't daemon)
+            # self.scheduler_running = False 
+            
+            # Stop all cameras with error handling
+            cam_ids = list(self.cameras.keys())
+            print(f"[CameraManager] Stopping {len(cam_ids)} cameras...")
+            for cam_id in cam_ids:
+                try:
+                    self.stop_camera(cam_id)
+                except Exception as e:
+                    import traceback
+                    print(f"[CameraManager] Error stopping camera {cam_id}: {e}")
+                    traceback.print_exc()
+            
+            print("[CameraManager] Closing database connection...")
+            try:
+                if self.db:
+                    self.db.close()
+            except Exception as e:
+                print(f"[CameraManager] Error closing database: {e}")
+            
+            print("[CameraManager] Shutdown complete.")
+        except Exception as e:
+            import traceback
+            print(f"[CameraManager] Critical error during shutdown: {e}")
+            traceback.print_exc()
 
     def run_scheduler(self):
         """

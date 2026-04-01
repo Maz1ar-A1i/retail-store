@@ -28,3 +28,28 @@ build/
 coverage/
 # Gemini
 .gemini/
+
+# Documentation
+*.md
+
+# Debug and Testing
+debug*.py
+test*.py
+*_test.py
+*_debug.py
+check_*.py
+fix_*.py
+verify_*.py
+reset_*.py
+setup_*.py
+create_*.py
+delete_*.py
+repair_*.py
+reproduce_*.py
+diagnose_*.py
+init_*.py
+pre_deployment_check.py
+# Build
+release/
+# Data
+data/
