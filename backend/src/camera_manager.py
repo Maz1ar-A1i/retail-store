@@ -362,6 +362,15 @@ class CameraManager:
                 YOLO = YOLOModel
             print("[CameraManager] Loading YOLO Model...")
             self.model = YOLO(config.MODEL_PATH)
+            
+            # Explicitly move to GPU if available
+            import torch
+            if torch.cuda.is_available():
+                self.model.to('cuda')
+                print(f"[CameraManager] ✅ GPU Acceleration ENABLED (Device: {torch.cuda.get_device_name(0)})")
+            else:
+                print("[CameraManager] ⚠️ CUDA not available, running on CPU (This will be slow)")
+                
         except Exception as e:
              print(f"[ERROR] Model load failed: {e}")
              import traceback
